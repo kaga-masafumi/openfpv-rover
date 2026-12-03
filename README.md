@@ -1,0 +1,122 @@
+# OpenFPV Rover
+
+[日本語](README_ja.md) · [Safety and security](SECURITY.md) · [UDP video protocol](doc/udp_stream_spec.md)
+
+![License MIT](https://img.shields.io/badge/license-MIT-blue)
+
+OpenFPV Rover is an experimental 2.4 GHz Wi-Fi ground rover built around the
+Seeed Studio XIAO ESP32S3 Sense. The v0.1.0 source candidate includes MJPEG over
+UDP, gamepad and differential PWM control, IMU and link telemetry, recording,
+and relative latency analysis. Range, delivered frame rate and absolute display
+latency remain unmeasured for this candidate.
+
+## Hardware
+
+Use a XIAO ESP32S3 Sense with its camera expansion board, a dual H-bridge such
+as an L298N, two DC motors, appropriate supplies, an independent motor-power
+cutoff, and a Linux ground station with a supported gamepad. Confirm your sensor
+variant against [Seeed's board documentation](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/).
+Support for each camera revision still requires bench verification.
+
+| Function | XIAO GPIO |
+| --- | --- |
+| Left motor ENA / IN1 / IN2 | 5 / 1 / 2 |
+| Right motor ENB / IN3 / IN4 | 6 / 3 / 4 |
+| Optional MPU6500 I²C SDA / SCL | 8 / 9 |
+
+Share logic ground between boards. Follow the motor driver and motor ratings.
+Remove enable jumpers when driving ENA/ENB from the XIAO, and verify that the
+driver stays disabled during boot/reset. Begin with motor power cut and wheels
+raised. Check the radio and antenna conditions for both ends before transmitting.
+
+## Build the firmware
+
+Use Python 3.12 on Linux for the verified setup. Install `python3-venv`,
+`python3-tk` for the optional launcher, and system OpenGL/GUI support for OpenCV.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --no-cache-dir platformio==6.1.18 -r tools/requirements.txt
+cp include/wifi_config.h.example include/wifi_config.h
+pio run -e seeed_xiao_esp32s3
+```
+
+Edit `include/wifi_config.h` with your local Wi-Fi settings before flashing.
+Set `CONTROL_SOURCE_IP` to the **ground station** IPv4 address, preferably
+reserved by DHCP. Motor commands remain disabled if this is absent or invalid.
+Optionally set `UDP_TARGET_IP` to the **ground station** for a fixed video and
+telemetry destination. Otherwise a `PING` registers the destination. With a
+configured operator IP, only its `PING` can change the destination. Use the
+rover's **own** address in tool arguments such as `--car-host`.
+
+Flash with `pio run -e seeed_xiao_esp32s3 -t upload`. The development profile
+uses USB CDC diagnostics at 115200. The `seeed_xiao_esp32s3_prod` profile
+disables USB serial output. The `imu_test` environment is a standalone sensor
+diagnostic on GPIO 8/9.
+
+## Operate on an isolated network
+
+Use a dedicated trusted Wi-Fi network. Keep all ports private. The rover
+receives text commands on UDP 8888 and sends video on UDP 5000 and telemetry
+on UDP 8890. An IP allowlist limits the control source. See [SECURITY.md](SECURITY.md)
+for authentication limitations and physical safety checks.
+
+```sh
+python tools/find_car.py --iface wlan0
+python tools/fpv_gamepad_client.py --car-host ROVER_IP
+# Optional desktop launcher
+python tools/ground_station_launcher.py
+```
+
+Wait for live video, center both sticks, focus the FPV window and press **A**
+to arm. ESC/Q exits and requests STOP. Loss of recent decoded video stops the
+client's control and clears its arm state. After video recovery, center the
+sticks and explicitly arm again. A detected gamepad removal exits the client.
+The CLI's direct-view `--no-video` mode requires `--arm-button INDEX` and
+continuous line of sight. The GUI's standalone HUD mode receives video only.
+
+For a stationary bench command check, substitute the rover address and leave
+the wheels raised. `ARM` allows a short stream of valid motion commands. A
+watchdog expiry or STOP requires another explicit ARM.
+
+```sh
+python test/main.py --host ROVER_IP --wait-reply PING
+python test/main.py --host ROVER_IP --wait-reply ARM "DRIVE 35 35" STOP
+```
+
+`DRIVE L R` accepts signed PWM from -255 to 255. `SPEED` and `SPEEDLR` set
+magnitudes from 0 to 255 for a later direction command. Movement requires an
+armed rover. The Python API in `tools.api` supports bench automation from the
+configured operator PC. Keep a human in control of arming and stopping.
+
+## Video and measurements
+
+Run `tools/udp_viewer.py` for video only or `tools/fpv_hud_viewer.py --car-host
+ROVER_IP` for video with telemetry. On one machine use a single receiver for
+each UDP port unless explicitly configured otherwise. FPV gamepad recording
+uses `--record`. The logging and graphics clients normally share UDP 5000/8890,
+so capture measurement runs with the logger as the sole receiver.
+
+```sh
+python tools/fpv_log_capture.py --out capture.csv
+python tools/fpv_metrics.py --csv capture.csv --label bench
+```
+
+Register the receiving PC with PING or configure a fixed target before logging.
+VID timestamps support relative delay and jitter estimates. For absolute
+glass-to-glass delay, measure the physical reference and display on the same
+timebase. See [Hardware test plan](HARDWARE_TEST_PLAN.md).
+
+## Host tests and license
+
+```sh
+g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/protocol_test.cpp -o /tmp/rover-protocol-test
+/tmp/rover-protocol-test
+ROVER_PROTOCOL_TEST=/tmp/rover-protocol-test python -m unittest discover -s tests -v
+```
+
+The project's original source is available under the [MIT License](LICENSE).
+Earlier grants under Apache-2.0 remain effective for the versions distributed
+under them. See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency
+licenses and attribution.

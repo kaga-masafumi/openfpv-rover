@@ -1,0 +1,9 @@
+// wifi_config.h.example
+#pragma once
+#define WIFI_SSID     "YOUR_SSID_HERE"
+#define WIFI_PASSWORD "YOUR_PASSWORD_HERE"
+
+// Set the operator PC's IPv4 address to enable motor commands.
+// #define CONTROL_SOURCE_IP "10.42.0.1"
+// Optional fixed video/telemetry destination (operator PC, not the rover).
+// #define UDP_TARGET_IP "10.42.0.1"

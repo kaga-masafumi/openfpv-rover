@@ -1,0 +1,26 @@
+name: Host tests and firmware builds
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Host protocol tests
+        run: |
+          g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/protocol_test.cpp -o /tmp/rover-protocol-test
+          /tmp/rover-protocol-test
+          ROVER_PROTOCOL_TEST=/tmp/rover-protocol-test python3 -m unittest discover -s tests -v
+      - name: Install build and ground-station dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --no-cache-dir platformio==6.1.18 -r tools/requirements.txt
+          .venv/bin/pip check
+      - name: Build firmware (all environments, dummy settings)
+        env:
+          PLATFORMIO_SETTING_ENABLE_TELEMETRY: "no"
+        run: |
+          cp include/wifi_config.h.example include/wifi_config.h
+          printf '\n#define CONTROL_SOURCE_IP "192.0.2.1"\n#define UDP_TARGET_IP "192.0.2.1"\n' >> include/wifi_config.h
+          .venv/bin/pio run -j 2

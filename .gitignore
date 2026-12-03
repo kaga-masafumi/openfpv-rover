@@ -1,0 +1,105 @@
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Linker files
+*.ilk
+
+# Debugger Files
+*.pdb
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+*.smod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+
+# debug information files
+*.dwo
+
+# Python bytecode / virtualenv
+__pycache__/
+*.py[cod]
+*$py.class
+
+.Python
+env/
+venv/
+.venv/
+
+# Distribution / packaging
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Unit test / coverage reports
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+
+# IDE & tooling
+.mypy_cache/
+.pyre/
+.pytype/
+.ruff_cache/
+
+# PlatformIO build outputs
+.serena/
+.vscode/
+.pio/
+
+# Misc
+*.log
+
+wifi_config.h
+tools/movie/*
+!tools/movie/.gitkeep
+tools/logs/
+tools/hotspot_defaults.env
+.env
+fpv_rover_ai_agent/.env
+.piohome/
