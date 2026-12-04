@@ -13,6 +13,8 @@ import socket
 import time
 from typing import Optional
 
+from ..control_gate import ControlGate
+
 logger = logging.getLogger(__name__)
 
 # Defaults can be overridden via environment variables when running inside an agent.
@@ -62,7 +64,7 @@ def send_command(
     Parameters
     ----------
     command:
-        Text command understood by the firmware (e.g., ``\"PING\"``, ``\"DRIVE 120 120\"``).
+        Text command understood by the firmware (e.g., ``\"PING\"`` or ``\"STOP\"``).
     host, port:
         Override the UDP target. Defaults use ``ROVER_HOST`` / ``ROVER_CTRL_PORT`` env vars.
     timeout:
@@ -126,50 +128,148 @@ def send_command(
     return result
 
 
-def forward(
-    speed: int,
-    *,
-    host: Optional[str] = None,
-    port: Optional[int] = None,
-    timeout: Optional[float] = None,
-) -> dict:
-    """Drive both wheels forward at the given PWM magnitude (0-255)."""
 
-    pwm = _require_non_negative(speed, "forward speed")
-    return send_command(f"DRIVE {pwm} {pwm}", host=host, port=port, timeout=timeout)
+class DriveSession:
+    """One explicitly armed session on a connected UDP socket.
 
-
-def backward(
-    speed: int,
-    *,
-    host: Optional[str] = None,
-    port: Optional[int] = None,
-    timeout: Optional[float] = None,
-) -> dict:
-    """Drive both wheels backward at the given PWM magnitude (0-255)."""
-
-    pwm = _require_non_negative(speed, "backward speed")
-    return send_command(f"DRIVE {-pwm} {-pwm}", host=host, port=port, timeout=timeout)
-
-
-def turn(
-    angle: int,
-    *,
-    host: Optional[str] = None,
-    port: Optional[int] = None,
-    timeout: Optional[float] = None,
-) -> dict:
-    """Pivot in place using a signed angle (-255..255).
-
-    Positive values turn right (left wheel forward, right wheel backward).
-    Negative values turn left. Zero becomes a STOP.
+    Use from a single thread in a with block. Exit sends best-effort STOP.
+    The firmware watchdog remains active if commands or STOP are lost.
     """
 
+    def __init__(self, *, host: str | None = None, port: int | None = None,
+                 timeout: float | None = None) -> None:
+        self.host, self.port = _resolve_target(host, port)
+        self.timeout = DEFAULT_TIMEOUT if timeout is None else float(timeout)
+        self._socket: socket.socket | None = None
+        self._gate = ControlGate()
+
+    def __enter__(self) -> DriveSession:
+        if self._socket is not None:
+            raise RoverControlError("Session is already open.")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect((self.host, self.port))
+        except OSError as exc:
+            sock.close()
+            raise RoverControlError(f"Could not connect control socket: {exc}") from exc
+        self._socket = sock
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._socket is None:
+            return
+        try:
+            if self._gate.armed or self._gate.request:
+                self._send("STOP")
+        except RoverControlError:
+            pass
+        finally:
+            self._socket.close()
+            self._socket = None
+            self._gate.reset()
+
+    def _send(self, command: str) -> None:
+        if self._socket is None:
+            raise RoverControlError("Use DriveSession in a with block.")
+        try:
+            self._socket.send(command.encode("ascii"))
+        except OSError as exc:
+            raise RoverControlError(f"Could not send control command: {exc}") from exc
+
+    def _receive(self, deadline: float) -> bytes:
+        if self._socket is None:
+            raise RoverControlError("Use DriveSession in a with block.")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RoverControlError("Control reply timed out.")
+        self._socket.settimeout(remaining)
+        try:
+            return self._socket.recv(128).strip()
+        except OSError as exc:
+            raise RoverControlError(f"Could not receive control reply: {exc}") from exc
+
+    def arm(self) -> None:
+        """Request a challenge and confirm it after explicit operator consent."""
+        if self._gate.armed or self._gate.request:
+            raise RoverControlError("Stop the current control session first.")
+        sent_confirmation = False
+        command = self._gate.step(now=time.monotonic(), video_ok=True, stop=False,
+                                  request=True, neutral=True, replies=[])
+        try:
+            if command is None:
+                raise RoverControlError("Could not start ARM.")
+            self._send(command)
+            deadline = min(self._gate.deadline, time.monotonic() + self.timeout)
+            while not self._gate.armed:
+                reply = self._receive(deadline)
+                if reply.startswith(b"ERR ARM ") or reply == b"ERR SOURCE":
+                    raise RoverControlError(reply.decode("ascii", errors="replace"))
+                command = self._gate.step(now=time.monotonic(), video_ok=True, stop=False,
+                                          request=False, neutral=True, replies=[reply])
+                if command == "STOP":
+                    raise RoverControlError("ARM confirmation timed out.")
+                if command:
+                    sent_confirmation = True
+                    self._send(command)
+        finally:
+            if not self._gate.armed:
+                self._gate.reset()
+                if sent_confirmation:
+                    try:
+                        self._send("STOP")
+                    except RoverControlError:
+                        pass
+
+    def drive(self, left: int, right: int) -> dict:
+        start = time.monotonic()
+        try:
+            command = self._gate.drive(left, right)
+        except ValueError as exc:
+            raise RoverControlError(str(exc)) from exc
+        self._send(command)
+        if command == "STOP":
+            raise RoverControlError("Sequence exhausted. Explicitly arm a new session.")
+        _, token, sequence, *_ = command.split()
+        expected = f"{token} {sequence}".encode("ascii")
+        deadline = start + self.timeout
+        while True:
+            reply = self._receive(deadline)
+            if reply == b"OK DRIVE " + expected:
+                break
+            if reply == b"ERR SESSION " + expected or reply == b"ERR SOURCE":
+                self._gate.reset()
+                raise RoverControlError("Control session is no longer valid. Explicitly arm again.")
+            if reply == b"ERR ORDER " + expected or reply == b"ERR ARGS":
+                raise RoverControlError(reply.decode("ascii", errors="replace"))
+        return {"ok": True, "sent": command, "response": reply.decode("ascii"),
+                "host": self.host, "port": self.port,
+                "latency_ms": round((time.monotonic() - start) * 1000, 1)}
+
+    def stop(self) -> dict:
+        """Disarm and send STOP without waiting for a reply."""
+        start = time.monotonic()
+        self._gate.reset()
+        self._send("STOP")
+        return {"ok": True, "sent": "STOP", "response": None,
+                "host": self.host, "port": self.port,
+                "latency_ms": round((time.monotonic() - start) * 1000, 1)}
+
+
+def forward(speed: int, *, session: DriveSession) -> dict:
+    pwm = _require_non_negative(speed, "forward speed")
+    return session.drive(pwm, pwm)
+
+
+def backward(speed: int, *, session: DriveSession) -> dict:
+    pwm = _require_non_negative(speed, "backward speed")
+    return session.drive(-pwm, -pwm)
+
+
+def turn(angle: int, *, session: DriveSession) -> dict:
     pwm = _clamp_pwm(angle)
     if pwm == 0:
-        return stop(host=host, port=port, timeout=timeout)
-    return send_command(f"DRIVE {pwm} {-pwm}", host=host, port=port, timeout=timeout)
-
+        return session.stop()
+    return session.drive(pwm, -pwm)
 
 def stop(
     *,
@@ -182,16 +282,6 @@ def stop(
     return send_command("STOP", host=host, port=port, timeout=timeout)
 
 
-def set_motor(
-    left: int,
-    right: int,
-    *,
-    host: Optional[str] = None,
-    port: Optional[int] = None,
-    timeout: Optional[float] = None,
-) -> dict:
-    """Directly command left/right wheel PWM (-255..255 each)."""
 
-    l_pwm = _clamp_pwm(left)
-    r_pwm = _clamp_pwm(right)
-    return send_command(f"DRIVE {l_pwm} {r_pwm}", host=host, port=port, timeout=timeout)
+def set_motor(left: int, right: int, *, session: DriveSession) -> dict:
+    return session.drive(_clamp_pwm(left), _clamp_pwm(right))

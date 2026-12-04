@@ -1,4 +1,4 @@
-# OpenFPV Rover UDP video protocol
+# OpenFPV Rover UDP control and video protocol
 
 The rover sends a JPEG image as UDP datagrams to port 5000. The sender uses
 one destination per frame, configured by `UDP_TARGET_IP` or registered by
@@ -35,3 +35,41 @@ The relative delay logger matches frames and VID metadata by frame ID and
 subtracts the initial clock offset. It does not measure when a display emits
 the image. Use one rover stream per capture and report conditions alongside
 any measured numbers.
+
+## UDP control on port 8888
+
+Control messages are ASCII. The configured operator IPv4 is required for
+ARM, motion, STOP and configuration commands. PING returns PONG and continues
+to support dynamic video registration. An authorized STOP (or S) always
+clears the pending challenge and active session and zeros the motor outputs.
+
+| Message | Reply and state |
+| --- | --- |
+| `ARM? <request>` | `CHALLENGE <request> <token>`. The rover issues one random 128-bit token for the pending request. Only one request can be pending. A repeat of the same request returns the same challenge within its original 400 ms lifetime. An active session or a different pending request returns an error. |
+| `ARM <request> <token>` | `OK ARM <request> <token>` for the matching, unexpired challenge. This consumes the challenge and starts a session whose ID is the token. The client requires both values to match its pending exchange. |
+| `DRIVE <session> <sequence> <left> <right>` | `OK DRIVE <session> <sequence>` for the current session and a strictly greater sequence number. A rejection is `ERR SESSION <session> <sequence>` or `ERR ORDER <session> <sequence>`. |
+| `STOP` | `OK STOP`. Session and sequence fields are unnecessary. A repeat still stops the rover. |
+
+Request IDs and tokens are written as 32 hex digits. Replies emit uppercase
+hex. PWM values are integers in -255..255. A sequence is a decimal integer
+in 1..4294967295. Sequence gaps are allowed. At the upper limit, the client stops
+before sending additional motion. A new ARM is required to reset the sequence.
+The watchdog expires 500 ms after ARM confirmation or the last accepted
+motion command. Rejected commands and diagnostics do not renew it.
+The active session is cleared on a watchdog expiry, detected Wi-Fi disconnect,
+STOP or reboot. Pending challenges also expire or are cleared on STOP,
+disconnect and reboot. The rover uses fresh randomness for subsequent
+challenges. Older bare ARM and motion formats are rejected.
+
+An authorized source can still request STOP. Session and request IDs deal with
+stale control traffic; they provide no cryptographic endpoint authentication.
+
+## Display freshness
+
+The gamepad client and standalone HUD keep one pending decoded frame, replacing
+it when a newer one is available. The gamepad client checks the local receive
+time of the datagram that completed the latest usable decoded frame. The
+nominal 500 ms threshold detects missing fresh arrivals under normal
+conditions. Measure absolute display latency separately. Delays before the
+datagram is read, including buffering in the camera, network or kernel, are
+outside this measurement. The video header and telemetry format remain unchanged.

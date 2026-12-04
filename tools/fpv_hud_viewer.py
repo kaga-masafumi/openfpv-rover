@@ -22,9 +22,9 @@ import cv2
 import numpy as np
 
 if __package__:
-    from .udp_frames import FrameBuffer
+    from .udp_frames import FrameBuffer, publish_latest
 else:
-    from udp_frames import FrameBuffer
+    from udp_frames import FrameBuffer, publish_latest
 
 SOCKET_RECV_SIZE = 1500
 DEFAULT_VIDEO_HOST = "0.0.0.0"
@@ -259,17 +259,7 @@ class UdpVideoReceiver(threading.Thread):
           last_fps_time = now
 
       result = FrameResult(image=img, remote=(remote[0], remote[1]), fps=fps)
-      try:
-        self._queue.put_nowait(result)
-      except queue.Full:
-        try:
-          self._queue.get_nowait()
-        except queue.Empty:
-          pass
-        try:
-          self._queue.put_nowait(result)
-        except queue.Full:
-          pass
+      publish_latest(self._queue, result)
 
     try:
       sock.close()
@@ -426,7 +416,7 @@ def send_initial_ping(host: Optional[str], port: int) -> None:
 def main() -> int:
   args = parse_args()
 
-  frame_queue: queue.Queue[FrameResult] = queue.Queue(maxsize=2)
+  frame_queue: queue.Queue[FrameResult] = queue.Queue(maxsize=1)
   telemetry_state = TelemetryState()
 
   video_rx = UdpVideoReceiver(

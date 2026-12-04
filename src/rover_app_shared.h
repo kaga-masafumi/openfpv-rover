@@ -83,8 +83,6 @@ extern TaskHandle_t g_imu_task;
 extern SemaphoreHandle_t g_telemetry_mutex;
 extern SemaphoreHandle_t g_imu_mutex;
 
-extern int g_target_left;
-extern int g_target_right;
 extern int g_active_left;
 extern int g_active_right;
 

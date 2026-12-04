@@ -14,10 +14,18 @@ print(ping(host=rover))
 print(stop(host=rover))
 ```
 
-The rover must be manually armed on the configured operator PC before
-`forward`, `backward`, `turn` or `set_motor` can apply PWM. The API does not
-arm automatically. Calls that get a firmware `ERR` return `ok=False`; transport
-errors raise `RoverControlError`. The synchronous motion helpers send one
-command each. A sustained drive requires accepted motion updates inside the
-firmware's nominal 500 ms window. Use wheels-up tests, explicit operator consent,
-and the independent physical motor-power cutoff described in [SECURITY.md](../../SECURITY.md).
+For a bench drive from the configured operator PC, explicitly arm a
+`DriveSession`. Use a single thread. Leaving the context requests STOP.
+Transport failures and rejected motion raise `RoverControlError`.
+
+```python
+from tools.api import DriveSession, set_motor
+
+with DriveSession(host=rover) as session:
+    session.arm()  # Call only after operator consent.
+    set_motor(30, 30, session=session)
+```
+
+Each call sends one motion command. Sustained drive requires accepted updates
+inside the rover's nominal 500 ms watchdog window. Use wheels-up tests and an
+independent cutoff. See [SECURITY.md](../../SECURITY.md).

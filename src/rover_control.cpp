@@ -3,10 +3,24 @@
 #include "rover_app_shared.h"
 #include "wifi_config.h"
 #include "control_protocol.h"
+#include <esp_system.h>
 
 namespace {
 
 control::Lease motion_lease;
+
+control::Token generateToken() {
+  // Control runs with Wi-Fi enabled, so ESP32 hardware RNG has a live entropy source.
+  uint8_t random[control::kTokenLength / 2];
+  esp_fill_random(random, sizeof(random));
+  constexpr char hex[] = "0123456789ABCDEF";
+  control::Token token{};
+  for (size_t i = 0; i < sizeof(random); ++i) {
+    token.text[2 * i] = hex[random[i] >> 4];
+    token.text[2 * i + 1] = hex[random[i] & 0x0f];
+  }
+  return token;
+}
 
 inline int clampSpeed(int speed) {
   if (speed > PWM_MAX) return PWM_MAX;
@@ -111,43 +125,9 @@ void applyMotorOutputsWithHeading(int left, int right, bool allow_heading) {
   applyMotorOutputs(left, right);
 }
 
-inline void motorsStop() {
-  stopAll();
-}
-
-inline void motorsForward() {
-  applyMotorOutputsWithHeading(g_target_left, g_target_right, true);
-}
-
-inline void motorsBackward() {
-  applyMotorOutputsWithHeading(-g_target_left, -g_target_right, true);
-}
-
-inline void motorsLeft() {
-  g_heading_hold_active = false;
-  applyMotorOutputs(-g_target_left, g_target_right);
-}
-
-inline void motorsRight() {
-  g_heading_hold_active = false;
-  applyMotorOutputs(g_target_left, -g_target_right);
-}
-
-inline void setSpeed(uint8_t left, uint8_t right) {
-  g_target_left = left;
-  g_target_right = right;
-
-}
-
-inline void setSpeed(uint8_t both) {
-  setSpeed(both, both);
-}
-
 void driveDirect(int left, int right) {
   left = clampSpeed(left);
   right = clampSpeed(right);
-  g_target_left = left >= 0 ? left : -left;
-  g_target_right = right >= 0 ? right : -right;
   const bool allow_heading = (signOf(left) != 0 && signOf(left) == signOf(right));
   applyMotorOutputsWithHeading(left, right, allow_heading);
 }
@@ -292,49 +272,54 @@ void handleUdpOnce(const IPAddress &operator_ip, bool operator_configured, unsig
     reply("ERR SOURCE\n");
     return;
   }
-  if (g_disconnect_epoch.load() != epoch || WiFi.status() != WL_CONNECTED) return;
-  const uint32_t now = millis();
-  if (motion_lease.expired(now)) {
+  if (cmd.kind == control::Kind::Stop) {
     motion_lease.disarm();
     stopAll();
-  }
-  if (cmd.kind == control::Kind::Arm) {
-    motion_lease.arm(now);
-    reply("OK ARM\n");
+    reply("OK STOP\n");
+    sendSpeedTelemetryIfNeeded(true);
     return;
   }
-  if (cmd.kind == control::Kind::Motion && !motion_lease.acceptMotion(now)) {
-    reply("ERR DISARMED\n");
+  if (g_disconnect_epoch.load() != epoch || WiFi.status() != WL_CONNECTED) return;
+  const uint32_t now = millis();
+  if (motion_lease.poll(now)) stopAll();
+  if (cmd.kind == control::Kind::Challenge) {
+    const auto token = motion_lease.issue(now, cmd.request, generateToken());
+    if (!token.present()) {
+      reply("ERR ARM BUSY\n");
+      return;
+    }
+    char response[80];
+    snprintf(response, sizeof(response), "CHALLENGE %s %s\n", cmd.request.text, token.text);
+    reply(response);
+    return;
+  }
+  if (cmd.kind == control::Kind::Arm) {
+    if (!motion_lease.confirm(now, cmd.request, cmd.token)) {
+      reply("ERR ARM CHALLENGE\n");
+      return;
+    }
+    char response[80];
+    snprintf(response, sizeof(response), "OK ARM %s %s\n", cmd.request.text, cmd.token.text);
+    reply(response);
+    return;
+  }
+  if (cmd.kind == control::Kind::Motion) {
+    const auto result = motion_lease.acceptMotion(now, cmd.token, cmd.sequence);
+    const char *status = "ERR SESSION";
+    if (result == control::MotionResult::Accepted) {
+      driveDirect(cmd.values[0], cmd.values[1]);
+      status = "OK DRIVE";
+    } else if (result == control::MotionResult::Order) {
+      status = "ERR ORDER";
+    }
+    char response[80];
+    snprintf(response, sizeof(response), "%s %s %lu\n",
+             status, cmd.token.text, static_cast<unsigned long>(cmd.sequence));
+    reply(response);
     return;
   }
 
-  if (!strcmp(buf, "F") || !strcmp(buf, "FORWARD")) {
-    motorsForward();
-    reply("OK FORWARD\n");
-  } else if (!strcmp(buf, "B") || !strcmp(buf, "BACK") || !strcmp(buf, "BACKWARD")) {
-    motorsBackward();
-    reply("OK BACKWARD\n");
-  } else if (!strcmp(buf, "L") || !strcmp(buf, "LEFT")) {
-    motorsLeft();
-    reply("OK LEFT\n");
-  } else if (!strcmp(buf, "R") || !strcmp(buf, "RIGHT")) {
-    motorsRight();
-    reply("OK RIGHT\n");
-  } else if (!strcmp(buf, "S") || !strcmp(buf, "STOP")) {
-    motion_lease.disarm();
-    motorsStop();
-    sendSpeedTelemetryIfNeeded(true);
-    reply("OK STOP\n");
-  } else if (!strcmp(buf, "SPEEDLR") || !strcmp(buf, "PWM")) {
-    setSpeed(cmd.values[0], cmd.values[1]);
-    reply(!strcmp(buf, "PWM") ? "OK PWM\n" : "OK SPEEDLR\n");
-  } else if (!strcmp(buf, "DRIVE")) {
-    driveDirect(cmd.values[0], cmd.values[1]);
-    reply("OK DRIVE\n");
-  } else if (!strcmp(buf, "SPEED")) {
-    setSpeed(cmd.values[0]);
-    reply("OK SPEED\n");
-  } else if (!strcmp(buf, "IMU")) {
+  if (!strcmp(buf, "IMU")) {
     if (!g_imu_ready) {
       reply("ERR IMU_OFFLINE\n");
     } else {
@@ -402,8 +387,7 @@ void controlTask(void * /*param*/) {
       socket_ready = false;
       disconnect_epoch = epoch;
     }
-    if (motion_lease.expired(millis())) {
-      motion_lease.disarm();
+    if (motion_lease.poll(millis())) {
       stopAll();
       sendSpeedTelemetryIfNeeded(true);
     }
