@@ -1,6 +1,6 @@
 # OpenFPV Rover
 
-[English](README.md) · [安全とセキュリティ](SECURITY.md) · [UDP映像仕様](doc/udp_stream_spec.md)
+[English](README.md) · [安全とセキュリティ](SECURITY.md) · [UDP制御・映像仕様](doc/udp_stream_spec.md)
 
 ![License MIT](https://img.shields.io/badge/license-MIT-blue)
 
@@ -67,23 +67,26 @@ python tools/ground_station_launcher.py
 
 ライブ映像を待ち、スティックを中立にして映像ウィンドウを選び、**Aキー**で操縦を許可します。
 Esc/Qで終了し、STOPを送信します。正常に復号した映像が途絶えると、地上局は停止を求めて
-操縦許可を解除します。映像復旧後は、中立位置から再度Aキーで許可してください。
+操縦許可を解除します。鮮度は、最新の復号済みフレームの最後のチャンクを地上局が
+受信した時刻で判定します。FPVとHUDは表示待ちの復号済みフレームを1枚だけ保持します。
+映像復旧後は、中立位置から再度Aキーで許可してください。
 ゲームパッドが外れたことを検出するとクライアントは終了します。
 CLIの `--no-video` は直接目視できる場合のみ使い、`--arm-button INDEX` を指定してください。
 GUIでは操縦用の映像表示か、単独のHUDビューアを選べます。
 
-車輪を浮かせた状態で、以下のようにコマンドを確認できます。監視タイマーの満了または
-STOPの後は、明示的なARMが必要です。
+車輪を浮かせた状態で動作を確認できます。ファームウェアと地上局ツールは同じ版を使います。
 
 ```sh
 python test/main.py --host ROVER_IP --wait-reply PING
-python test/main.py --host ROVER_IP --wait-reply ARM "DRIVE 35 35" STOP
+python test/main.py --host ROVER_IP --arm --drive 35 35
+python test/main.py --host ROVER_IP --stop
 ```
 
-`DRIVE L R` は左右それぞれ -255〜255 の符号付きPWMを受け取ります。
-`SPEED` と `SPEEDLR` は次の方向指令で使うPWMを0〜255で設定します。
-Python APIは `tools.api` にあり、許可した地上局からベンチ試験に使えます。
-操縦の許可と停止は人間が管理してください。
+ベンチ試験は符号付きPWMのペアを1回送り、終了時にSTOPを要求します。
+Python APIの走行には、`tools.api` の `DriveSession` を設け、明示的にARMします。
+STOP、Wi-Fi切断、監視満了の後は新しいARM手続きが必要です。
+旧形式のARM、DRIVE、方向指令、速度設定では走行できません。操縦の許可と停止は人間が管理してください。
+IP制限とセッションIDに暗号学的な認証はありません。
 
 ## 映像、録画、計測
 

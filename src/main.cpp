@@ -22,8 +22,6 @@ TaskHandle_t g_imu_task = nullptr;
 SemaphoreHandle_t g_telemetry_mutex = nullptr;
 SemaphoreHandle_t g_imu_mutex = nullptr;
 
-int g_target_left = 200;
-int g_target_right = 200;
 int g_active_left = 0;
 int g_active_right = 0;
 

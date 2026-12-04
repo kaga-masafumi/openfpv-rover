@@ -2,12 +2,29 @@
 """Bounded reassembly of the rover's little-endian UDP JPEG protocol."""
 
 from dataclasses import dataclass, field
+from queue import Empty, Full, Queue
 import struct
 import time
+from typing import TypeVar
 
 HEADER = struct.Struct("<HHHHII")
 CHUNK_SIZE = 1400
 MAX_PACKETS = 512
+
+
+Frame = TypeVar("Frame")
+
+
+def publish_latest(queue: Queue[Frame], frame: Frame) -> None:
+    """Publish to a one-slot queue shared by one producer and one consumer."""
+    try:
+        queue.put_nowait(frame)
+    except Full:
+        try:
+            queue.get_nowait()
+        except Empty:
+            pass  # The consumer took the previous frame concurrently.
+        queue.put_nowait(frame)
 
 
 def parse_packet(data: bytes) -> tuple[int, int, int, bytes] | None:

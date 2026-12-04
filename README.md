@@ -1,6 +1,6 @@
 # OpenFPV Rover
 
-[日本語](README_ja.md) · [Safety and security](SECURITY.md) · [UDP video protocol](doc/udp_stream_spec.md)
+[日本語](README_ja.md) · [Safety and security](SECURITY.md) · [UDP control and video protocol](doc/udp_stream_spec.md)
 
 ![License MIT](https://img.shields.io/badge/license-MIT-blue)
 
@@ -71,24 +71,28 @@ python tools/ground_station_launcher.py
 
 Wait for live video, center both sticks, focus the FPV window and press **A**
 to arm. ESC/Q exits and requests STOP. Loss of recent decoded video stops the
-client's control and clears its arm state. After video recovery, center the
+client's control and clears its arm state. Freshness uses the ground-station
+receive time of the final chunk of the latest decoded frame. The FPV and HUD
+viewers keep one pending decoded frame for display. After video recovery, center the
 sticks and explicitly arm again. A detected gamepad removal exits the client.
 The CLI's direct-view `--no-video` mode requires `--arm-button INDEX` and
 continuous line of sight. The GUI's standalone HUD mode receives video only.
 
 For a stationary bench command check, substitute the rover address and leave
-the wheels raised. `ARM` allows a short stream of valid motion commands. A
-watchdog expiry or STOP requires another explicit ARM.
+the wheels raised. Use firmware and ground-station tools from the same version.
 
 ```sh
 python test/main.py --host ROVER_IP --wait-reply PING
-python test/main.py --host ROVER_IP --wait-reply ARM "DRIVE 35 35" STOP
+python test/main.py --host ROVER_IP --arm --drive 35 35
+python test/main.py --host ROVER_IP --stop
 ```
 
-`DRIVE L R` accepts signed PWM from -255 to 255. `SPEED` and `SPEEDLR` set
-magnitudes from 0 to 255 for a later direction command. Movement requires an
-armed rover. The Python API in `tools.api` supports bench automation from the
-configured operator PC. Keep a human in control of arming and stopping.
+The bench drive sends one signed PWM pair and requests STOP on exit. The Python
+API in `tools.api` requires an explicitly armed `DriveSession` for motion.
+STOP, a Wi-Fi disconnect, or watchdog expiry requires a new ARM exchange.
+The legacy bare ARM, DRIVE, direction and speed commands cannot move this
+firmware. Keep a human in control of arming and stopping. The IP filter and
+session IDs provide no cryptographic authentication.
 
 ## Video and measurements
 

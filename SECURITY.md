@@ -5,18 +5,23 @@
 - Use a dedicated trusted Wi-Fi network with a unique password. Restrict access
   to UDP 5000, 8888 and 8890. Keep the rover off public or shared networks.
 - `CONTROL_SOURCE_IP` restricts control to the configured operator IPv4 address.
-  IP filtering has no cryptographic authentication or replay protection.
-  Processes on the authorized host share the same authority. UDP video and
-  telemetry have no application-level encryption or authentication.
-- On boot and after STOP, an observed Wi-Fi disconnect, or watchdog expiry,
-  the rover requires a fresh explicit ARM. The nominal 500 ms watchdog runs
-  from arming or the last accepted motion command. PING, malformed packets,
-  speed presets and telemetry queries cannot renew it. A continued stream
-  of valid motion commands from the authorized host can renew it.
-- The FPV gamepad client requests STOP on stale video and needs an explicit
-  neutral-stick arm after recovery. The firmware watchdog covers loss of
-  command traffic when the client cannot send STOP. CLI and API software
-  operate independently of video and require operator supervision.
+  IP filtering, challenge exchange, and sequence checks provide no cryptographic
+  authentication or confidentiality. A peer that can observe control traffic
+  can learn the session ID. Use a single operator on an isolated network.
+- An explicit ARM exchange requires a matching request ID and a short-lived
+  rover challenge. STOP, a detected Wi-Fi disconnect and watchdog expiry
+  invalidate the session. STOP also cancels pending ARM and bypasses session
+  and sequence checks for the configured operator IP. A reboot clears all
+  state and uses fresh random challenges.
+- The nominal 500 ms watchdog runs from arming or the last accepted motion
+  command. Rejected, duplicate and out-of-order commands do not renew it.
+  Valid commands that arrive in increasing order while the session is still
+  active can be delayed in the network. UDP control also permits packet loss,
+  including loss of a STOP datagram.
+- The FPV gamepad client requests STOP when its latest decoded frame is stale
+  according to the local receive time of the final chunk. Buffered or delayed
+  images can appear fresh by this measure. An explicit arm with neutral sticks
+  is required after recovery. CLI and API operation requires direct supervision.
 - Test with wheels off the ground and an independent motor-power cutoff.
   The actual stop time includes scheduling, network behavior and motor dynamics.
   Keep the physical cutoff accessible during all powered-wheel tests.
@@ -33,19 +38,20 @@ the actual radio units and antennas. [MIC equipment search](https://www.tele.sou
 
 ## 日本語
 
-操縦元として設定したIPv4からのコマンドを受け付けます。同じ端末のプロセスは同じ権限を
-共有します。UDPの暗号学的な認証・リプレイ防止機構はありません。専用の信頼できるWi-Fiを
-使い、ポートを外部公開しないでください。
+操縦元として設定したIPv4からのコマンドを受け付けます。IP制限、チャレンジ交換、
+セッションIDと連番の照合に暗号学的な認証や暗号化はありません。通信を観察できる相手には
+セッションIDが見えます。操縦は隔離した信頼できるWi-Fiで一人が担当してください。
 
-起動、STOP、検知したWi-Fi切断、監視タイマー満了の後は明示的なARMを要求します。
-約500 msの監視はARMまたは最後に受理した走行指令から数えます。PING、不正な入力、
-速度プリセット、テレメトリ照会では延長しません。許可IPからの正規の走行指令が続く限り
-監視は更新されます。
+要求IDとローバー発行の短寿命チャレンジの両方が一致した場合にARMが成立します。
+STOP、検知したWi-Fi切断、監視タイマー満了でセッションは失効します。STOPでARM待ちも
+取り消します。再起動時に状態は消去され、ローバーは新しい乱数でチャレンジを発行します。
+約500 msの監視はARMまたは最後に受理した走行指令から数えます。拒否、重複、逆順の走行指令
+では延長しません。有効なセッション内で連番順に到着した走行指令は遅延していても受理され得ます。
+UDPではSTOPも欠損し得るため、異常終了や途絶時の停止はウォッチドッグにも依存します。
 
-FPV地上局は映像が古くなるとSTOPを送信し、復旧後は中立からの明示的な操縦許可を求めます。
-異常終了時は、新規走行指令の消失をファームウェア側で検知します。
-CLI/APIの運用では操作者が映像や周囲の状況を確認してください。AIエージェント経由で
-モーターを操作する場合も、操縦の許可と物理遮断は人間が管理してください。
+FPV地上局は、最新の復号済みフレームの最終チャンクを受信した時刻に基づき、映像途絶時に
+STOPを要求します。受信前の滞留はこの判定に現れません。復旧には中立からの明示ARMが必要です。
+CLI/APIの使用時は直接状況を監視し、AI経由で操作する場合も人間が操縦許可を管理してください。
 車輪を浮かせた試験から開始し、独立した物理電源遮断手段を確保してください。
 
 国内の無線運用では、ローバーと地上局の各機器について、技適表示・番号、アンテナと

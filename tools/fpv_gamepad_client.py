@@ -29,10 +29,10 @@ import pygame
 
 if __package__:
     from .control_gate import ControlGate, VIDEO_TIMEOUT
-    from .udp_frames import FrameBuffer
+    from .udp_frames import FrameBuffer, publish_latest
 else:
     from control_gate import ControlGate, VIDEO_TIMEOUT
-    from udp_frames import FrameBuffer
+    from udp_frames import FrameBuffer, publish_latest
 
 SOCKET_RECV_SIZE = 2048
 MAX_PWM = 255
@@ -489,17 +489,7 @@ class UdpVideoReceiver(threading.Thread):
                 last_fps_time = now
 
             result = FrameResult(received_at=received_at, image=img, remote=(remote[0], remote[1]), fps=fps)
-            try:
-                self._queue.put_nowait(result)
-            except queue.Full:
-                try:
-                    self._queue.get_nowait()
-                except queue.Empty:
-                    pass
-                try:
-                    self._queue.put_nowait(result)
-                except queue.Full:
-                    pass
+            publish_latest(self._queue, result)
 
 
 
@@ -523,21 +513,6 @@ def resolve_deadzone(raw: Any, default: float) -> float:
         return max(0.0, min(1.0, float(raw)))
     except (TypeError, ValueError):
         return default
-
-
-def maybe_send_command(
-    sock: socket.socket,
-    addr: Tuple[str, int],
-    payload: str,
-    last_payload: Optional[str],
-    last_time: float,
-    min_interval: float,
-) -> Tuple[str, float]:
-    now = time.monotonic()
-    if payload != last_payload or (now - last_time) >= min_interval:
-        sock.sendto(payload.encode("ascii"), addr)
-        return payload, now
-    return last_payload or payload, last_time
 
 
 def init_joystick(index: int) -> pygame.joystick.Joystick:
@@ -792,7 +767,7 @@ def main() -> int:
     frame_queue: Optional[queue.Queue[FrameResult]] = None
     receiver: Optional[UdpVideoReceiver] = None
     if not args.no_video:
-        frame_queue = queue.Queue(maxsize=2)
+        frame_queue = queue.Queue(maxsize=1)
         receiver = UdpVideoReceiver(
             args.video_host,
             args.video_port,
@@ -812,7 +787,7 @@ def main() -> int:
     ctrl_sock.setblocking(False)
     print(f"[ctrl] Sending UDP commands to {ctrl_addr[0]}:{ctrl_addr[1]}")
 
-    last_payload: Optional[str] = None
+    last_pwm: Optional[tuple[int, int]] = None
     last_send_ts = 0.0
     send_interval = 1.0 / max(1.0, args.command_rate)
 
@@ -884,13 +859,16 @@ def main() -> int:
                                 request=request_arm, neutral=neutral, replies=replies)
             if command:
                 ctrl_sock.send(command.encode("ascii"))
-                last_payload = None
+                last_pwm = None
 
             if gate.armed:
-                last_payload, last_send_ts = maybe_send_command(
-                    ctrl_sock, ctrl_addr, f"DRIVE {left} {right}",
-                    last_payload, last_send_ts, send_interval,
-                )
+                pwm = (left, right)
+                if pwm != last_pwm or now - last_send_ts >= send_interval:
+                    drive = gate.drive(*pwm)
+                    ctrl_sock.send(drive.encode("ascii"))
+                    last_pwm, last_send_ts = pwm, now
+                    if not gate.armed:
+                        left = right = 0
             else:
                 left = right = 0
                 if not gate.deadline and now - last_ping >= 1.0:
@@ -963,9 +941,9 @@ def main() -> int:
             key = cv2.waitKey(1) & 0xFF if not args.no_video else -1
             if key in (27, ord("q")) or (window_created and cv2.getWindowProperty(args.window, cv2.WND_PROP_VISIBLE) < 1):
                 break
-            if gate.armed and key in (ord("t"), ord("s")):
+            if (gate.armed or gate.request) and key in (ord("t"), ord("s")):
                 ctrl_sock.send(b"STOP")
-                gate.armed = False
+                gate.reset()
             if key == ord("t"):
                 throttle_scale *= -1
                 print(f"[joy] Throttle inverted -> scale {throttle_scale}")
