@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -106,14 +106,17 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   })
   await page.goto(origin)
   expect(await page.evaluate(() => window.isSecureContext)).toBe(true)
+  await expect(page.getByRole('button', { name: '録画開始' })).toBeDisabled()
   expect((await context.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
   const jpeg = await page.evaluate(() => {
     const sample = document.createElement('canvas')
     sample.width = 32
     sample.height = 24
     const paint = sample.getContext('2d')!
-    paint.fillStyle = '#74c8af'
-    paint.fillRect(0, 0, 32, 24)
+    paint.fillStyle = '#ef2020'
+    paint.fillRect(0, 0, 32, 12)
+    paint.fillStyle = '#2020ef'
+    paint.fillRect(0, 12, 32, 12)
     return sample.toDataURL('image/jpeg').split(',')[1]
   })
   const frame = Buffer.from(jpeg, 'base64')
@@ -136,6 +139,45 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await expect(rotate).toHaveAttribute('aria-pressed', String(!defaultRotated))
   await expect(mirror).toHaveAttribute('aria-pressed', String(!defaultMirrored))
   await expect(page.getByText('LIVE', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '録画開始' }).click()
+  const stopRecording = page.getByRole('button', { name: '録画停止' })
+  await expect(stopRecording).toBeVisible()
+  await sleep(350)
+  await stopRecording.click()
+  const [saved] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: '録画を保存（WebM）' }).click(),
+  ])
+  expect(saved.suggestedFilename()).toMatch(/^openfpv-.*\.webm$/)
+  const webm = readFileSync(await saved.path())
+  expect(webm.subarray(0, 4).toString('hex')).toBe('1a45dfa3')
+  const playback = await context.newPage()
+  const [red, , blue] = await playback.evaluate(async encoded => {
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(encoded), char => char.charCodeAt(0))], { type: 'video/webm' }))
+    const video = document.createElement('video')
+    video.muted = true
+    try {
+      await new Promise<void>((resolve, reject) => {
+        video.onerror = () => reject(new Error('The recorded WebM could not be decoded'))
+        video.requestVideoFrameCallback(() => resolve())
+        video.src = url
+        void video.play().catch(reject)
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = video.videoWidth
+      canvas.height = video.videoHeight
+      const paint = canvas.getContext('2d')!
+      paint.drawImage(video, 0, 0)
+      return Array.from(paint.getImageData(16, 4, 1, 1).data)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }, webm.toString('base64'))
+  expect(defaultRotated ? red! - blue! : blue! - red!).toBeGreaterThan(100)
+  await playback.close()
+  await page.bringToFront()
+
   await expect(page.getByText('-47 dBm')).toBeVisible()
   const snapshot = await context.request.get(origin + '/api/v1/snapshot.jpg')
   expect(await snapshot.body()).toEqual(frame)

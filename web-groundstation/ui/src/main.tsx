@@ -1,5 +1,6 @@
 import { StrictMode, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { useVideoRecording } from './recording'
 import './style.css'
 
 type Control = 'idle' | 'arming' | 'armed' | 'stopping'
@@ -105,6 +106,13 @@ function Groundstation() {
   const [mirrored, toggleMirror] = useVideoSetting(
     'openfpv-video-mirror', import.meta.env.VITE_OPENFPV_MIRROR_VIDEO === '1',
   )
+  const orientation = useRef({ rotated, mirrored })
+  const recording = useVideoRecording()
+  const recordFrame = recording.draw
+
+  useEffect(() => {
+    orientation.current = { rotated, mirrored }
+  }, [rotated, mirrored])
 
   function stop() {
     pendingArm.current = null
@@ -156,6 +164,9 @@ function Groundstation() {
               if (!document.hidden) drawn.current = { id, at: performance.now() }
             }
             bitmap.close()
+            if (target && context) {
+              recordFrame(target, orientation.current.rotated, orientation.current.mirrored)
+            }
           } catch {
             // A corrupt JPEG cannot advance the frame acknowledged by the operator.
           }
@@ -174,7 +185,7 @@ function Groundstation() {
       window.clearTimeout(retry)
       socket.close()
     }
-  }, [])
+  }, [recordFrame])
 
   useEffect(() => {
     const abort = new AbortController()
@@ -312,6 +323,18 @@ function Groundstation() {
             <h2>FPV 映像</h2>
             <div className="feed-tools">
               <span className={'status ' + (videoFresh ? 'good' : '')}><i />{videoFresh ? 'LIVE' : '待機'}</span>
+              <button
+                className={'secondary ' + (recording.phase === 'recording' ? 'recording' : '')}
+                disabled={recording.phase === 'finishing' || (recording.phase === 'idle' && (!videoFresh || !recording.supported))}
+                onClick={() => {
+                  if (recording.phase === 'recording') recording.stop()
+                  else if (canvas.current && performance.now() - drawn.current.at < 500) {
+                    recording.start(canvas.current, rotated, mirrored)
+                  }
+                }}
+              >
+                {recording.phase === 'recording' ? '録画停止' : recording.phase === 'finishing' ? '録画を処理中' : '録画開始'}
+              </button>
               <button className="secondary" aria-pressed={rotated} onClick={toggleRotation}>180° 回転</button>
               <button className="secondary" aria-pressed={mirrored} onClick={toggleMirror}>左右反転</button>
             </div>
@@ -323,6 +346,11 @@ function Groundstation() {
           <div className="feed-footer">
             <span>最終描画 <strong>{Number.isFinite(imageAge) ? Math.round(imageAge) + ' ms 前' : '—'}</strong></span>
             <span>基地局での最終受信 <strong>{status?.frame_age_ms != null ? status.frame_age_ms + ' ms 前' : '—'}</strong></span>
+            {recording.download && (
+              <a href={recording.download.url} download={recording.download.filename}>録画を保存（WebM）</a>
+            )}
+            {recording.message && <span role="status">{recording.message}</span>}
+            {!recording.supported && <span>このブラウザは録画に対応していません。</span>}
           </div>
         </section>
 
