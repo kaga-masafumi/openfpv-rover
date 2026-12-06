@@ -10,11 +10,26 @@ UDP, gamepad and differential PWM control, IMU and link telemetry, recording,
 and relative latency analysis. Range, delivered frame rate and absolute display
 latency remain unmeasured for this candidate.
 
+## Web ground station
+
+Use the [Rust + React Web ground station](web-groundstation/README.md) for
+normal rover operation. Install it on a Linux host with a dedicated Wi-Fi AP,
+connect the rover and browser device to that AP, then open the station over
+HTTPS. The browser shows live FPV and telemetry and reads a gamepad connected
+to the browser device.
+
+After acquiring the operator connection, center the left stick and select
+**ARM**. Move the stick up or down to drive forward or backward, diagonally to
+curve, or horizontally to turn in place. Adjust the starting PWM and throttle
+curve while disarmed. Use **STOP** or Escape to stop. Start with the wheels
+raised and follow the [hardware test plan](HARDWARE_TEST_PLAN.md).
+
 ## Hardware
 
 Use a XIAO ESP32S3 Sense with its camera expansion board, a dual H-bridge such
 as an L298N, two DC motors, appropriate supplies, an independent motor-power
-cutoff, and a Linux ground station with a supported gamepad. Confirm your sensor
+cutoff, a Linux ground station with an AP-capable Wi-Fi adapter, and a browser
+device with a supported gamepad. Confirm your sensor
 variant against [Seeed's board documentation](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/).
 Support for each camera revision still requires bench verification.
 
@@ -31,36 +46,44 @@ raised. Check the radio and antenna conditions for both ends before transmitting
 
 ## Build the firmware
 
-Use Python 3.12 on Linux for the verified setup. Install `python3-venv`,
-`python3-tk` for the optional launcher, and system OpenGL/GUI support for OpenCV.
+Use Python 3.12 on Linux with `python3-venv` for the verified firmware build.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install --no-cache-dir platformio==6.1.18 -r tools/requirements.txt
+python -m pip install --no-cache-dir platformio==6.1.18
 cp include/wifi_config.h.example include/wifi_config.h
-pio run -e seeed_xiao_esp32s3
+pio run -e seeed_xiao_esp32s3_prod
 ```
 
 Edit `include/wifi_config.h` with your local Wi-Fi settings before flashing.
-Set `CONTROL_SOURCE_IP` to the **ground station** IPv4 address, preferably
-reserved by DHCP. Motor commands remain disabled if this is absent or invalid.
+Set `CONTROL_SOURCE_IP` to the **ground station AP's** IPv4 address. Motor
+commands remain disabled if this is absent or invalid.
 Optionally set `UDP_TARGET_IP` to the **ground station** for a fixed video and
 telemetry destination. Otherwise a `PING` registers the destination. With a
 configured operator IP, only its `PING` can change the destination. Use the
 rover's **own** address in tool arguments such as `--car-host`.
 
-Flash with `pio run -e seeed_xiao_esp32s3 -t upload`. The development profile
-uses USB CDC diagnostics at 115200. The `seeed_xiao_esp32s3_prod` profile
-disables USB serial output. The `imu_test` environment is a standalone sensor
-diagnostic on GPIO 8/9.
+Flash with `pio run -e seeed_xiao_esp32s3_prod -t upload`. This profile starts
+on battery power without waiting for USB serial. The development profile
+`seeed_xiao_esp32s3` waits for USB CDC and provides diagnostics at 115200 baud.
+The `imu_test` environment is a standalone sensor diagnostic on GPIO 8/9.
 
-## Operate on an isolated network
+## Network and control protocol
 
 Use a dedicated trusted Wi-Fi network. Keep all ports private. The rover
 receives text commands on UDP 8888 and sends video on UDP 5000 and telemetry
 on UDP 8890. An IP allowlist limits the control source. See [SECURITY.md](SECURITY.md)
-for authentication limitations and physical safety checks.
+for authentication limitations and physical safety checks. The Web station
+uses `OPENFPV_ROVER_IP` to select the rover. Its HTTPS status and snapshot API
+is documented in the [Web ground station guide](web-groundstation/README.md).
+
+## Python diagnostics and measurements
+
+Install `tools/requirements.txt` in a Python virtual environment for the
+desktop client, HUD, recording, and measurement tools. The desktop launcher
+also uses `python3-tk` and OpenCV window support. Stop the Web service before
+using a Python receiver on the same UDP ports.
 
 ```sh
 python tools/find_car.py --iface wlan0
@@ -94,7 +117,7 @@ The legacy bare ARM, DRIVE, direction and speed commands cannot move this
 firmware. Keep a human in control of arming and stopping. The IP filter and
 session IDs provide no cryptographic authentication.
 
-## Video and measurements
+### Video and measurements
 
 Run `tools/udp_viewer.py` for video only or `tools/fpv_hud_viewer.py --car-host
 ROVER_IP` for video with telemetry. On one machine use a single receiver for

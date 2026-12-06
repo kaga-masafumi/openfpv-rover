@@ -5,8 +5,8 @@ has the right to relicense. Earlier grants under Apache-2.0 continue to apply
 to the versions distributed under those grants.
 
 The source distribution contains no vendored package archives, upstream camera
-web-page assets or prebuilt firmware. Install dependencies through PlatformIO
-and pip. Each dependency retains its own license and copyright notices.
+web-page assets or prebuilt firmware. Install dependencies through PlatformIO,
+pip, Cargo and npm. Each dependency retains its own license and copyright notices.
 
 | Component | Attribution and upstream license |
 | --- | --- |
@@ -21,6 +21,11 @@ and pip. Each dependency retains its own license and copyright notices.
 | pandas 2.2.3 | pandas development team. [BSD-3-Clause](https://github.com/pandas-dev/pandas/blob/v2.2.3/LICENSE). |
 | python-dateutil, pytz, tzdata | [python-dateutil, BSD-3-Clause](https://pypi.org/project/python-dateutil/), [pytz, MIT](https://pypi.org/project/pytz/), [tzdata, Apache-2.0 package with IANA data terms](https://pypi.org/project/tzdata/). |
 | Python, Tk, Linux networking utilities | System-installed dependencies. [Python license](https://docs.python.org/3/license.html), [Tcl/Tk license](https://www.tcl-lang.org/software/tcltk/license.html), [NetworkManager license](https://networkmanager.dev/docs/api/latest/). |
+| Axum, axum-server, bytes, Tokio and tower-http | MIT. See the installed crates' license files and `web-groundstation/Cargo.lock` for the resolved versions. |
+| anyhow, rand, Serde and serde_json | MIT or Apache-2.0. See the installed crates' license files. |
+| rustls and subtle | rustls is Apache-2.0, ISC, or MIT. subtle is BSD-3-Clause. See the installed crates' license files. |
+| React, React DOM and Vite | MIT. See the installed packages' license files and `web-groundstation/ui/package-lock.json` for the resolved versions. |
+| TypeScript and Playwright | Apache-2.0. Playwright's test browsers retain their own licenses. |
 
 If distributing firmware binaries or packaging third-party libraries, inventory
 the exact linked and bundled components, retain their notices, and meet any

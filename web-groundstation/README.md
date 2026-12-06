@@ -1,0 +1,65 @@
+# OpenFPV Rover Web ground station
+
+A Linux ground station serves a React console over HTTPS on a dedicated Wi-Fi access point. The Rust server exchanges the existing UDP video, telemetry, and control protocol with one rover. The operator's gamepad connects to the browser device. The AP, browser, and rover can work offline.
+
+## Build and test
+
+From this directory, with Rust 1.88 or newer, Node.js 22.12 or newer, and npm:
+
+```sh
+cargo test --locked
+cargo build --release --locked
+cd ui
+npm ci
+npm run build
+npx playwright install chromium
+npm test
+```
+
+The Chromium test also needs OpenSSL and Linux loopback networking. It uses a synthetic JPEG, an emulated UDP peer, and a virtual gamepad. It does not contact a physical rover.
+
+The video panel remembers **180° 回転** (rotate 180°) and **左右反転** (mirror horizontally) independently per browser. Set `VITE_OPENFPV_ROTATE_VIDEO=1` or `VITE_OPENFPV_MIRROR_VIDEO=1` when running `npm run build` to set either default for new browsers.
+
+## Install on a dedicated Linux ground station
+
+Use NetworkManager, systemd, nftables, OpenSSL, Python 3, and an AP-capable USB Wi-Fi adapter. Leave the management interface on its current connection. Choose an unused private /24 for the AP. For example, an AP at `192.168.50.1` uses `192.168.50.0/24`. Review the installer before running it. It adds a NetworkManager AP profile, limits forwarding and SSH on that AP interface, and uses a dynamic non-root account for the Web service.
+
+Stage these files on the destination outside Git:
+
+| Staged path | Build source |
+| --- | --- |
+| `openfpv-groundstation` | `target/release/openfpv-groundstation` |
+| `ui/` | Contents of `ui/dist/` |
+| `deploy/` | Contents of `deploy/` |
+
+Run the installer from the staged directory with the actual USB interface and unused AP address. Enter the AP name and Wi-Fi passphrase at its prompts.
+
+```sh
+sudo ./deploy/install.sh USB_WIFI_INTERFACE AP_IPV4_ADDRESS
+systemctl status openfpv-groundstation openfpv-groundstation-ap
+```
+
+The installer starts the station with no rover assigned. Connect an operator device to the AP. Copy the public CA certificate from `/opt/openfpv-groundstation/openfpv-ca.crt` over the management connection and import it as a trusted CA on that device. Browse to HTTPS on the AP address, port 8443. Chromium users may need to trust the CA in the browser's certificate store. Keep the CA private key and all deployment configuration under `/etc/openfpv-groundstation` on the host.
+
+To connect a rover, configure it with the AP's Wi-Fi details and use firmware compatible with the [UDP protocol](../doc/udp_stream_spec.md). Build with `pio run -e seeed_xiao_esp32s3_prod` when the rover must start on battery power. The debug build waits for a USB serial connection before starting the camera and Wi-Fi. Verify the rover's address on the AP and set `OPENFPV_ROVER_IP` in `/etc/openfpv-groundstation/station.env`. If the firmware uses fixed destination or allowed-control addresses, confirm they match the AP address. Keep the initial `OPENFPV_MAX_PWM=35` limit for the wheels-up check, and restart the Web service:
+
+```sh
+sudo systemctl restart openfpv-groundstation
+```
+
+Read the generated operator passphrase locally from `/etc/openfpv-groundstation/operator-passphrase`. In a desktop Chromium browser, connect a standard-mapped gamepad and press a gamepad button so it becomes visible to the page. Acquire the operator connection, center the left stick, and select **ARM**. Push that stick vertically for forward or reverse, diagonally for an arc, or horizontally to turn in place. Select **STOP** or press Escape to request a stop. Run the [hardware test plan](../HARDWARE_TEST_PLAN.md) before ground driving.
+
+Adjust the starting PWM and throttle curve while disarmed. The browser remembers those settings and submits them at ARM. The station caps requests at `OPENFPV_MAX_PWM`, ramps increases, and commands zero immediately at neutral. Station defaults are configurable with `OPENFPV_START_PWM` (0 by default) and `OPENFPV_THROTTLE_CURVE` (1.0 by default).
+
+For an application-only update, stop the station, replace the executable and UI in `/opt/openfpv-groundstation` with the new build, and start it again. To switch back to the Python ground station, stop the Web service before starting the Python client so both do not bind the video and telemetry ports. Stop the AP service too if the dedicated AP is no longer needed. The installer keeps an initial NetworkManager backup under `/etc/openfpv-groundstation`.
+
+## Read-only API
+
+The AP's viewers can use these HTTPS endpoints. Verify the server with the station's public CA certificate.
+
+| Endpoint | Response |
+| --- | --- |
+| `GET /api/v1/status` | `connected` reflects a recent control-port PONG. `control_available` indicates a configured rover. `control` is `idle`, `arming`, `armed`, or `stopping`. `rssi_dbm` is the last reported signal strength. `pwm` is the last reported motor command. Companion `*_age_ms` fields measure elapsed time at the station. Telemetry values and ages are null until received. `max_pwm` is the station cap and `drive_profile` gives the station defaults. |
+| `GET /api/v1/snapshot.jpg` | Latest assembled JPEG with `Content-Type: image/jpeg`. Returns `503` when there is no frame under 500 ms old. |
+
+Keep host addresses, SSIDs, actual interface identifiers, credentials, keys, certificates, and field-test artifacts in host-local files. Use placeholders in issues, documentation, and deployment examples.

@@ -9,10 +9,21 @@ OpenFPV Rover は Seeed Studio XIAO ESP32S3 Sense を使う実験用の
 左右モーターのPWM制御、IMU・通信状態のテレメトリ、録画、相対遅延計測が含まれます。
 この候補での通信距離、受信FPS、絶対表示遅延は未測定です。
 
+## Web 基地局
+
+ローバーの通常操縦には [Rust + React の Web 基地局](web-groundstation/README.md)を使います。
+Linux 基地局に専用 Wi-Fi AP を用意し、ローバーと操作端末を同じ AP に接続して、
+ブラウザから HTTPS で開きます。映像とテレメトリを表示し、操作端末につないだゲームパッドを読み取ります。
+
+操縦権を取得したら、左スティックを中立にして **ARM** を押します。左スティックの上下で前後進、
+斜めでカーブ、真横でその場旋回します。始動 PWM とスロットルカーブは未 ARM のときに設定できます。
+停止は **STOP** または Esc です。車輪を浮かせ、[実機検証計画](HARDWARE_TEST_PLAN.md)に沿って始めます。
+
 ## ハードウェア
 
 XIAO ESP32S3 Senseとカメラ拡張基板、L298N等のデュアルHブリッジ、DCモーター2個、
-各機器の定格に合った電源、独立したモーター電源遮断手段、ゲームパッド付きLinux PCを用意します。
+各機器の定格に合った電源、独立したモーター電源遮断手段、AP対応Wi-Fiアダプター付きLinux基地局、
+ゲームパッドを接続できるブラウザ端末を用意します。
 カメラの型式は [Seeedの製品資料](https://wiki.seeedstudio.com/ja/xiao_esp32s3_getting_started/) と照合します。
 センサーの各リビジョンでの実機動作は未確認です。
 
@@ -29,34 +40,40 @@ XIAO ESP32S3 Senseとカメラ拡張基板、L298N等のデュアルHブリッ�
 
 ## ファームウェアのビルド
 
-検証した環境はLinuxとPython 3.12です。仮想環境には `python3-venv`、GUIには
-`python3-tk` とOpenCVのウィンドウを開くためのOS側ライブラリが必要です。
+ファームウェアは Linux と Python 3.12 でビルドを検証しました。仮想環境には `python3-venv` が必要です。
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install --no-cache-dir platformio==6.1.18 -r tools/requirements.txt
+python -m pip install --no-cache-dir platformio==6.1.18
 cp include/wifi_config.h.example include/wifi_config.h
-pio run -e seeed_xiao_esp32s3
+pio run -e seeed_xiao_esp32s3_prod
 ```
 
 書き込む前に `include/wifi_config.h` の接続情報を設定します。
-`CONTROL_SOURCE_IP` に**地上局PC**のIPv4アドレスを設定します。DHCP予約を推奨します。
+`CONTROL_SOURCE_IP` に**基地局のAP側**のIPv4アドレスを設定します。
 未設定または無効な場合はモーター操作が無効です。
 `UDP_TARGET_IP` に**地上局PC**のアドレスを指定すると映像とテレメトリの送信先を固定できます。
 未設定の場合は `PING` で登録します。操縦元IP設定済みなら、登録もそのIPからの `PING` に限ります。
 各ツールの `--car-host` には**ローバー自身**のアドレスを指定します。
 
-`pio run -e seeed_xiao_esp32s3 -t upload` で書き込みます。
-開発用は115200 bpsのUSB CDCで起動ログを確認できます。
-`seeed_xiao_esp32s3_prod` はUSBシリアル出力を無効にします。
+`pio run -e seeed_xiao_esp32s3_prod -t upload` で書き込みます。この設定ではUSBを待たずに電池で起動できます。
+開発用の `seeed_xiao_esp32s3` はUSB CDCの接続を待ち、115200 bpsで起動ログを出力します。
 `imu_test` はGPIO 8/9で行う独立したIMU診断です。
 
-## 隔離ネットワークでの操作
+## ネットワークと操縦プロトコル
 
 信頼できる専用Wi-Fiを使います。ローバーはUDP 8888でコマンドを受け、UDP 5000で映像、
 8890でテレメトリを送ります。送信元IPで操縦コマンドを制限します。
 物理安全と認証の制約は [SECURITY.md](SECURITY.md) を確認してください。
+Web 基地局は `OPENFPV_ROVER_IP` で接続するローバーを指定します。状態・最新画像の HTTPS API は
+[Web 基地局の手順書](web-groundstation/README.md)を参照してください。
+
+## Python 診断・計測ツール
+
+デスクトップクライアント、HUD、録画、計測には、Pythonの仮想環境に `tools/requirements.txt` を
+インストールします。GUIランチャーには `python3-tk` とOpenCVのウィンドウ表示用ライブラリも必要です。
+同じUDPポートを使う受信ツールを起動する前に、Webサービスを停止します。
 
 ```sh
 python tools/find_car.py --iface wlan0
@@ -88,7 +105,7 @@ STOP、Wi-Fi切断、監視満了の後は新しいARM手続きが必要です�
 旧形式のARM、DRIVE、方向指令、速度設定では走行できません。操縦の許可と停止は人間が管理してください。
 IP制限とセッションIDに暗号学的な認証はありません。
 
-## 映像、録画、計測
+### 映像、録画、計測
 
 表示のみは `tools/udp_viewer.py`、テレメトリ付きは `tools/fpv_hud_viewer.py --car-host
 ROVER_IP` を使います。ゲームパッドクライアントの `--record` で録画できます。

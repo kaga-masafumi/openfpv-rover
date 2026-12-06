@@ -1,0 +1,9 @@
+/target/
+/ui/dist/
+/ui/node_modules/
+/ui/test-results/
+*.pem
+*.key
+*.crt
+*.csr
+.env*

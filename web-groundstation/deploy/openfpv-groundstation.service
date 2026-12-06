@@ -1,0 +1,27 @@
+[Unit]
+Description=OpenFPV Rover Web ground station
+Requires=openfpv-groundstation-ap.service
+After=openfpv-groundstation-ap.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/openfpv-groundstation/station.env
+Environment=OPENFPV_UI=/opt/openfpv-groundstation/ui
+Environment=OPENFPV_TLS_CERT=%d/tls-cert
+Environment=OPENFPV_TLS_KEY=%d/tls-key
+Environment=OPENFPV_PASSPHRASE_FILE=%d/operator-passphrase
+LoadCredential=tls-cert:/etc/openfpv-groundstation/server.crt
+LoadCredential=tls-key:/etc/openfpv-groundstation/server.key
+LoadCredential=operator-passphrase:/etc/openfpv-groundstation/operator-passphrase
+ExecStart=/opt/openfpv-groundstation/openfpv-groundstation
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,9 @@
 
 - Use a dedicated trusted Wi-Fi network with a unique password. Restrict access
   to UDP 5000, 8888 and 8890. Keep the rover off public or shared networks.
+- The Web ground station serves HTTPS on the AP address. Trust its local CA
+  on the operator device. One passphrase-authenticated browser can control
+  the rover at a time. Participants on the AP can view video and telemetry.
 - `CONTROL_SOURCE_IP` restricts control to the configured operator IPv4 address.
   IP filtering, challenge exchange, and sequence checks provide no cryptographic
   authentication or confidentiality. A peer that can observe control traffic
@@ -18,10 +21,11 @@
   Valid commands that arrive in increasing order while the session is still
   active can be delayed in the network. UDP control also permits packet loss,
   including loss of a STOP datagram.
-- The FPV gamepad client requests STOP when its latest decoded frame is stale
-  according to the local receive time of the final chunk. Buffered or delayed
-  images can appear fresh by this measure. An explicit arm with neutral sticks
-  is required after recovery. CLI and API operation requires direct supervision.
+- The Web station requests STOP when browser input expires or when the last
+  frame reported as drawn reaches the video age limit. It measures the frame
+  age from the station's receipt of the final chunk. Delays before that point
+  are outside this measurement. Recovery requires a new ARM with the stick
+  centered. CLI and API operation requires direct supervision.
 - Test with wheels off the ground and an independent motor-power cutoff.
   The actual stop time includes scheduling, network behavior and motor dynamics.
   Keep the physical cutoff accessible during all powered-wheel tests.
@@ -38,6 +42,9 @@ the actual radio units and antennas. [MIC equipment search](https://www.tele.sou
 
 ## 日本語
 
+Web 基地局は AP 側のアドレスで HTTPS を提供します。操作端末には基地局のローカル CA を登録します。
+パスフレーズで認証したブラウザ１つが操縦でき、AP に参加した端末は映像や状態を閲覧できます。
+
 操縦元として設定したIPv4からのコマンドを受け付けます。IP制限、チャレンジ交換、
 セッションIDと連番の照合に暗号学的な認証や暗号化はありません。通信を観察できる相手には
 セッションIDが見えます。操縦は隔離した信頼できるWi-Fiで一人が担当してください。
@@ -49,8 +56,9 @@ STOP、検知したWi-Fi切断、監視タイマー満了でセッションは�
 では延長しません。有効なセッション内で連番順に到着した走行指令は遅延していても受理され得ます。
 UDPではSTOPも欠損し得るため、異常終了や途絶時の停止はウォッチドッグにも依存します。
 
-FPV地上局は、最新の復号済みフレームの最終チャンクを受信した時刻に基づき、映像途絶時に
-STOPを要求します。受信前の滞留はこの判定に現れません。復旧には中立からの明示ARMが必要です。
+Web 基地局は、操作入力が途絶えるか、ブラウザが最後に描画した映像が古くなると STOP を要求します。
+映像の鮮度は、描画済みフレームの最後のチャンクを基地局が受信した時刻で判定します。
+受信前の滞留はこの判定に現れません。復旧にはスティックを中立にして再度 ARM を押す必要があります。
 CLI/APIの使用時は直接状況を監視し、AI経由で操作する場合も人間が操縦許可を管理してください。
 車輪を浮かせた試験から開始し、独立した物理電源遮断手段を確保してください。
 

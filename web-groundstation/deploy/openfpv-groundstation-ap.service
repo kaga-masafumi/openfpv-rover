@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenFPV Rover dedicated Wi-Fi access point
+Requires=NetworkManager.service
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/openfpv-groundstation/ap.env
+ExecStart=/usr/sbin/nft -f /etc/openfpv-groundstation/ap.nft
+ExecStart=/usr/bin/nmcli --wait 30 connection up openfpv-groundstation ifname ${OPENFPV_AP_INTERFACE}
+ExecStop=/usr/bin/nmcli --wait 10 connection down openfpv-groundstation
+ExecStopPost=-/usr/sbin/nft delete table inet openfpv_groundstation

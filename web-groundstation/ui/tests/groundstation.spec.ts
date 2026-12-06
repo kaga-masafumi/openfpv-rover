@@ -1,0 +1,214 @@
+import { expect, test, type Page } from '@playwright/test'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { createSocket, type Socket } from 'node:dgram'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const address = '127.0.0.1'
+const origin = 'https://' + address + ':18443'
+const fakeRover = '127.0.0.2'
+const passphrase = 'test-only-operator-passphrase'
+const root = resolve(process.cwd(), '..')
+
+let scratch: string
+let app: ChildProcess
+let udp: Socket
+let messages: string[]
+let stream: NodeJS.Timeout | undefined
+let holdChallenge = false
+let answerChallenge: (() => void) | undefined
+let failure = ''
+const session = 'FA'.repeat(16)
+
+test.beforeAll(async () => {
+  scratch = mkdtempSync(join(tmpdir(), 'openfpv-test-'))
+  const cert = join(scratch, 'cert.pem')
+  const key = join(scratch, 'key.pem')
+  const password = join(scratch, 'operator')
+  writeFileSync(password, passphrase)
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+    '-noenc', '-days', '1', '-subj', '/CN=OpenFPV test',
+    '-addext', 'subjectAltName=IP:' + address, '-keyout', key, '-out', cert], { stdio: 'ignore' })
+  messages = []
+  udp = createSocket('udp4')
+  udp.on('message', (data, remote) => {
+    const command = data.toString()
+    messages.push(command)
+    const reply = (text: string) => udp.send(text + '\n', remote.port, remote.address)
+    const [name, request] = command.split(' ')
+    if (name === 'PING') reply('PONG')
+    if (name === 'STOP') reply('OK STOP')
+    if (name === 'ARM?') {
+      answerChallenge = () => reply('CHALLENGE ' + request + ' ' + session)
+      if (!holdChallenge) answerChallenge()
+    }
+    if (name === 'ARM') reply('OK ' + command)
+    if (name === 'DRIVE') reply('OK DRIVE ' + session + ' ' + command.split(' ')[2])
+  })
+  await new Promise<void>(resolve => udp.bind(8888, fakeRover, resolve))
+  app = spawn(join(root, 'target/release/openfpv-groundstation'), [], {
+    env: {
+      ...process.env, OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
+      OPENFPV_TLS_CERT: cert, OPENFPV_TLS_KEY: key, OPENFPV_PASSPHRASE_FILE: password,
+      OPENFPV_UI: join(root, 'ui/dist'), OPENFPV_MAX_PWM: '35',
+    }, stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  app.stderr!.on('data', data => { failure += data.toString() })
+  await expect.poll(() => {
+    if (app.exitCode !== null) throw new Error(failure)
+    return messages.includes('PING')
+  }).toBe(true)
+})
+
+test.afterAll(async () => {
+  clearInterval(stream)
+  app?.kill('SIGTERM')
+  if (app?.exitCode === null) {
+    await Promise.race([new Promise<void>(resolve => app.once('exit', () => resolve())), sleep(750)])
+  }
+  udp?.close()
+  if (scratch) rmSync(scratch, { recursive: true, force: true })
+})
+
+function video(jpeg: Buffer) {
+  const frame = Buffer.alloc(16 + jpeg.length)
+  frame.writeUInt16LE(1, 4)
+  frame.writeUInt16LE(jpeg.length, 6)
+  jpeg.copy(frame, 16)
+  let id = 0
+  stream = setInterval(() => {
+    frame.writeUInt16LE(id++ & 0xffff)
+    udp.send(frame, 5000, address)
+    udp.send('RSSI -47\nSPD L=0 R=0\n', 8890, address)
+  }, 50)
+}
+
+async function login(page: Page, secret = passphrase) {
+  await page.getByLabel('操縦用パスフレーズ').fill(secret)
+  await page.getByRole('button', { name: '操縦権を取得' }).click()
+}
+
+function videoTransform(rotated: boolean, mirrored: boolean) {
+  if (!rotated && !mirrored) return 'none'
+  const horizontal = rotated === mirrored ? 1 : -1
+  const vertical = rotated ? -1 : 1
+  return 'matrix(' + horizontal + ', 0, 0, ' + vertical + ', 0, 0)'
+}
+
+test('shows live data, grants one operator, and stops before rearming', async ({ page, context }) => {
+  await page.addInitScript(() => {
+    let axes = [0, 0, 0, 0]
+    const pad = { id: 'Test gamepad', connected: true, index: 0, mapping: 'standard', get axes() { return axes } }
+    Object.defineProperty(navigator, 'getGamepads', { value: () => [pad] })
+    Object.assign(window, { setTestAxes: (value: number[]) => { axes = value } })
+  })
+  await page.goto(origin)
+  expect(await page.evaluate(() => window.isSecureContext)).toBe(true)
+  expect((await context.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
+  const jpeg = await page.evaluate(() => {
+    const sample = document.createElement('canvas')
+    sample.width = 32
+    sample.height = 24
+    const paint = sample.getContext('2d')!
+    paint.fillStyle = '#74c8af'
+    paint.fillRect(0, 0, 32, 24)
+    return sample.toDataURL('image/jpeg').split(',')[1]
+  })
+  const frame = Buffer.from(jpeg, 'base64')
+  video(frame)
+  await expect(page.getByText('LIVE', { exact: true })).toBeVisible()
+  const rotate = page.getByRole('button', { name: '180° 回転' })
+  const mirror = page.getByRole('button', { name: '左右反転' })
+  const defaultRotated = process.env.VITE_OPENFPV_ROTATE_VIDEO === '1'
+  const defaultMirrored = process.env.VITE_OPENFPV_MIRROR_VIDEO === '1'
+  await expect(rotate).toHaveAttribute('aria-pressed', String(defaultRotated))
+  await expect(mirror).toHaveAttribute('aria-pressed', String(defaultMirrored))
+  const canvas = page.locator('canvas')
+  await expect(canvas).toHaveCSS('transform', videoTransform(defaultRotated, defaultMirrored))
+  await rotate.click()
+  await expect(mirror).toHaveAttribute('aria-pressed', String(defaultMirrored))
+  await expect(canvas).toHaveCSS('transform', videoTransform(!defaultRotated, defaultMirrored))
+  await mirror.click()
+  await expect(canvas).toHaveCSS('transform', videoTransform(!defaultRotated, !defaultMirrored))
+  await page.reload()
+  await expect(rotate).toHaveAttribute('aria-pressed', String(!defaultRotated))
+  await expect(mirror).toHaveAttribute('aria-pressed', String(!defaultMirrored))
+  await expect(page.getByText('LIVE', { exact: true })).toBeVisible()
+  await expect(page.getByText('-47 dBm')).toBeVisible()
+  const snapshot = await context.request.get(origin + '/api/v1/snapshot.jpg')
+  expect(await snapshot.body()).toEqual(frame)
+  expect((await context.request.get(origin + '/api/v1/status')).headers()['cache-control']).toBe('no-store')
+  await login(page, 'wrong-passphrase')
+  await expect(page.getByRole('alert')).toContainText('一致しません')
+  await login(page)
+  await expect(page.getByRole('button', { name: '操縦権を手放す' })).toBeVisible()
+  const minimum = page.getByLabel('始動 PWM')
+  const curve = page.getByLabel('カーブ')
+  await expect(minimum).toBeEnabled()
+  await expect(minimum).toHaveValue('0')
+  await minimum.press('End')
+  await expect(minimum).toHaveValue('35')
+  await curve.press('End')
+  await expect(curve).toHaveValue('3')
+
+  const second = await context.newPage()
+  await second.goto(origin)
+  await login(second)
+  await expect(second.getByRole('alert')).toContainText('別の端末')
+  await second.close()
+  await page.bringToFront()
+
+  const arm = page.getByRole('button', { name: 'ARM', exact: true })
+  const stop = page.getByRole('button', { name: 'STOP', exact: true })
+  holdChallenge = true
+  await arm.click()
+  await expect.poll(() => answerChallenge !== undefined).toBe(true)
+  await stop.click()
+  await expect(arm).toBeEnabled()
+  const length = messages.length
+  answerChallenge!()
+  await sleep(100)
+  expect(messages.slice(length).some(message => message.startsWith('ARM '))).toBe(false)
+  holdChallenge = false
+
+  await arm.click()
+  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
+  await expect(minimum).toBeDisabled()
+  await expect(curve).toBeDisabled()
+  await page.evaluate(() => {
+    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([0, -0.12, 0, 0])
+  })
+  await expect.poll(() => messages.some(message => message.endsWith(' 35 35'))).toBe(true)
+  await page.evaluate(() => {
+    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([1, 0, 0, 0])
+  })
+  await expect.poll(() => messages.some(message => message.endsWith(' 35 -35'))).toBe(true)
+  const beforeLoss = messages.length
+  clearInterval(stream)
+  await expect.poll(() => messages.slice(beforeLoss).includes('STOP')).toBe(true)
+  await expect(page.getByText('映像が途切れました')).toBeVisible()
+  await expect(arm).toBeDisabled()
+  expect((await context.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
+  const stopped = messages.lastIndexOf('STOP')
+  await sleep(200)
+  expect(messages.slice(stopped + 1).some(message => message.startsWith('DRIVE '))).toBe(false)
+
+  await page.evaluate(() => {
+    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([0, 0, 0, 0])
+  })
+  video(frame)
+  await expect(arm).toBeEnabled()
+  expect(messages.slice(stopped + 1).some(message => message.startsWith('DRIVE '))).toBe(false)
+  await arm.click()
+  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
+  const beforeHide = messages.length
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => messages.slice(beforeHide).includes('STOP')).toBe(true)
+  await expect(page.getByText('ローバーから STOP 応答を受信')).toBeVisible()
+  await expect(arm).toBeDisabled()
+})
