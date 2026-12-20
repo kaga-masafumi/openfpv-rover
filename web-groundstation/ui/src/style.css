@@ -43,7 +43,6 @@ canvas.rotated { --video-angle: 180deg; }
 canvas.mirrored { --video-x: -1; }
 .live canvas { opacity: 1; }
 .waiting { z-index: 1; display: grid; justify-items: center; gap: 18px; padding: 16px; color: var(--muted); text-align: center; font-size: 14px; }
-.reticle { width: 53px; height: 53px; border: 1px solid #537a83; border-radius: 50%; background: linear-gradient(#537a83, #537a83) center / 16px 1px no-repeat, linear-gradient(#537a83, #537a83) center / 1px 16px no-repeat; }
 .feed-footer { color: var(--muted); font-size: 11px; flex-wrap: wrap; }
 .feed-footer a { color: var(--mint); }
 strong, dd { color: #e6edf2; font: 500 12px ui-monospace, monospace; }

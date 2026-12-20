@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useVideoRecording } from './recording'
 import './style.css'
+import { Osd, OsdSettings, useOsdItems } from './Osd'
 
 type Control = 'idle' | 'arming' | 'armed' | 'stopping'
 type DriveProfile = { start_pwm: number; curve: number }
@@ -106,6 +107,9 @@ function Groundstation() {
   const [mirrored, toggleMirror] = useVideoSetting(
     'openfpv-video-mirror', import.meta.env.VITE_OPENFPV_MIRROR_VIDEO === '1',
   )
+  const osdItems = useOsdItems()
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [osd, toggleOsd] = useVideoSetting('openfpv-osd', true)
   const orientation = useRef({ rotated, mirrored })
   const recording = useVideoRecording()
   const recordFrame = recording.draw
@@ -192,7 +196,7 @@ function Groundstation() {
     let next = 0
     const poll = async () => {
       try {
-        const response = await fetch('/api/v1/status', { signal: abort.signal })
+        const response = await fetch('/api/v1/status', { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2000)]) })
         if (!response.ok) throw new Error(String(response.status))
         setStatus(await response.json() as Status)
       } catch {
@@ -335,13 +339,22 @@ function Groundstation() {
               >
                 {recording.phase === 'recording' ? '録画停止' : recording.phase === 'finishing' ? '録画を処理中' : '録画開始'}
               </button>
+              <button className="secondary" aria-pressed={osd} onClick={toggleOsd}>OSD</button>
+              <button className="secondary" aria-expanded={settingsOpen} aria-controls="osd-settings"
+                onClick={() => setSettingsOpen(open => !open)}>OSD 設定</button>
               <button className="secondary" aria-pressed={rotated} onClick={toggleRotation}>180° 回転</button>
               <button className="secondary" aria-pressed={mirrored} onClick={toggleMirror}>左右反転</button>
             </div>
           </div>
+          {settingsOpen && <OsdSettings {...osdItems} enabled={osd} />}
           <div className={'viewport ' + (videoFresh ? 'live' : '')}>
             <canvas className={(rotated ? 'rotated ' : '') + (mirrored ? 'mirrored' : '')} ref={canvas} width={640} height={480} />
-            {!videoFresh && <div className="waiting"><span className="reticle" aria-hidden="true" /><p>{Number.isFinite(imageAge) ? '映像が途切れました' : 'ローバーからの映像を待っています'}</p></div>}
+            {osd && <Osd hidden={osdItems.hidden}
+              mode={visibleControl !== 'idle' ? visibleControl : !status ? 'unknown' : !status.connected ? 'offline' : 'idle'}
+              signal={status?.connected ? signal : null} motors={status?.connected ? pwm : null}
+              age={imageAge} recording={recording.phase === 'recording'} operator={access === 'operator'}
+            />}
+            {!videoFresh && <div className="waiting"><p>{Number.isFinite(imageAge) ? '映像が途切れました' : 'ローバーからの映像を待っています'}</p></div>}
           </div>
           <div className="feed-footer">
             <span>最終描画 <strong>{Number.isFinite(imageAge) ? Math.round(imageAge) + ' ms 前' : '—'}</strong></span>

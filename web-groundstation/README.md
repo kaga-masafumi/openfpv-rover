@@ -20,6 +20,8 @@ The Chromium test also needs OpenSSL and Linux loopback networking. It uses a sy
 
 The video panel remembers **180° 回転** (rotate 180°) and **左右反転** (mirror horizontally) independently per browser. Set `VITE_OPENFPV_ROTATE_VIDEO=1` or `VITE_OPENFPV_MIRROR_VIDEO=1` when running `npm run build` to set either default for new browsers.
 
+Toggle **OSD** to show or hide the overlay. Open **OSD 設定** to select individual indicators and guides. **初期設定に戻す** restores all nine items. The browser remembers these selections even when the overlay is off. The overlay shows the station's control state, recording indicator, Wi-Fi signal and signed left/right PWM telemetry. Bars show magnitude on a 0–255 scale, with amber for reverse. FRAME is time since the browser last drew a frame, not camera-to-display latency. The center marker is fixed. Recordings exclude the overlay.
+
 In desktop Chromium, select **録画開始** (start recording) while the feed is live. Select **録画停止** (stop recording), then **録画を保存（WebM）** (save recording). The file contains the video with the on-screen orientation and is saved on the browser device. Save the clip before closing or reloading the page. A new completed recording replaces the previous download link.
 
 ## Install on a dedicated Linux ground station
