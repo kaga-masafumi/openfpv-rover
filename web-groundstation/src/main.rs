@@ -2,6 +2,7 @@ mod archive;
 mod audio;
 mod control;
 mod field;
+mod settings;
 mod video;
 
 use std::{
@@ -38,6 +39,7 @@ use video::{Frame, Reassembly, VIDEO_AGE};
 
 #[derive(Clone)]
 struct App {
+    settings: Arc<settings::Settings>,
     archive: Arc<archive::Archive>,
     rover: Arc<Rover>,
     operator: Arc<Semaphore>,
@@ -58,6 +60,9 @@ enum ControlState {
     Idle,
     Arming,
     Armed,
+    Hold,
+    Ready,
+    Reconnecting,
     Stopping,
 }
 
@@ -143,6 +148,7 @@ fn age_ms(time: Instant) -> u64 {
 
 #[derive(Serialize)]
 struct Status {
+    failsafe: settings::Failsafe,
     archive: Option<serde_json::Value>,
     connected: bool,
     control: ControlState,
@@ -163,6 +169,7 @@ async fn status(State(app): State<App>) -> Json<Status> {
     let pong = *rover.pong.borrow();
     let telemetry = rover.telemetry.borrow().clone();
     Json(Status {
+        failsafe: *app.settings.current.lock().unwrap(),
         archive: app.archive.status(),
         connected: pong.is_some_and(|value| value.elapsed() < Duration::from_secs(3)),
         control: *rover.control.borrow(),
@@ -475,8 +482,11 @@ async fn main() -> Result<()> {
     };
     let tickets = Arc::new(field::Tickets::default());
     tickets.start()?;
-    let archive = Arc::new(archive::Archive::new(env::var_os("OPENFPV_RECORDINGS").map(PathBuf::from)));
+    let archive = Arc::new(archive::Archive::new(
+        env::var_os("OPENFPV_RECORDINGS").map(PathBuf::from),
+    ));
     let app = App {
+        settings: Arc::new(settings::Settings::load()?),
         archive: archive.clone(),
         tickets,
         rover: rover.clone(),

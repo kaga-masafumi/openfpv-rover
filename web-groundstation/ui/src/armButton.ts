@@ -67,5 +67,18 @@ export function useArmButton() {
     return false
   }, [reset])
 
-  return { button, choose, progress, reset, sample }
+  // The press that requested ARM must be released before it can stop.
+  const stopReady = useRef(false)
+  const stopPressed = useCallback((pad: Gamepad, active: boolean) => {
+    const key = pad.buttons?.[selected.current]
+    if (!active || !key) stopReady.current = false
+    else if (!key.pressed && key.value < 0.1) stopReady.current = true
+    else if (key.pressed && stopReady.current) {
+      stopReady.current = false
+      return true
+    }
+    return false
+  }, [])
+
+  return { button, choose, progress, reset, sample, stopPressed }
 }

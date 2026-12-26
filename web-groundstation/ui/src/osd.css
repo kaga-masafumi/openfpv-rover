@@ -45,7 +45,10 @@
   background: #07161ed9; border-left: .2em solid currentColor; letter-spacing: .09em;
 }
 .flight-state i { width: .45em; height: .45em; background: currentColor; transform: rotate(45deg); }
-.flight-state.armed { background: #a72a19ed; color: white; }
+.flight-state.armed { background: #104e36ed; color: #a2ffce; }
+.flight-state.ready, .flight-state.reconnecting, .mode.ready, .mode.reconnecting { color: #8edaff; }
+.flight-state.hold, .mode.hold { color: #ffd388; }
+.flight-state.idle { color: #ff9892; }
 .flight-state.arming, .flight-state.stopping, .flight-state.unknown { color: #ffd388; }
 .flight-state.offline { color: #afc5d1; }
 .rec { grid-column: 2; color: #ff8580; letter-spacing: .06em; }

@@ -22,6 +22,7 @@ pub struct Archive {
 }
 #[derive(Default)]
 struct StateData {
+    started: Option<Instant>,
     stop: Option<oneshot::Sender<()>>,
     name: Option<String>,
     sound: bool,
@@ -158,6 +159,20 @@ pub async fn media(State(app): State<App>, Path(name): Path<String>, req: Reques
     response
 }
 
+fn available_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path stays NUL-terminated and statvfs initializes info on success.
+    let info = unsafe {
+        if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+            return None;
+        }
+        info.assume_init()
+    };
+    (info.f_bavail as u64).checked_mul(info.f_frsize as u64)
+}
+
 impl Archive {
     pub fn new(directory: Option<PathBuf>) -> Self {
         Self {
@@ -166,10 +181,10 @@ impl Archive {
         }
     }
     pub fn status(&self) -> Option<serde_json::Value> {
-        self.directory.as_ref()?;
+        let free_bytes = available_bytes(self.directory.as_ref()?);
         let s = self.active.lock().unwrap();
         Some(
-            serde_json::json!({"name":s.name,"finishing":s.name.is_some() && s.stop.is_none(),"mic":s.mic,"sound":s.sound,"notice":s.notice}),
+            serde_json::json!({"free_bytes":free_bytes,"elapsed_ms":s.started.map(age_ms),"name":s.name,"finishing":s.name.is_some() && s.stop.is_none(),"mic":s.mic,"sound":s.sound,"notice":s.notice}),
         )
     }
 }
@@ -215,6 +230,7 @@ pub async fn start(
     let name = format!("openfpv-{ms:013}-{:016x}.webm", rand::random::<u64>());
     let (tx, rx) = oneshot::channel();
     *s = StateData {
+        started: Some(Instant::now()),
         stop: Some(tx),
         name: Some(name.clone()),
         mic: opts.mic,

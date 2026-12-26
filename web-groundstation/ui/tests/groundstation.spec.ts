@@ -18,6 +18,7 @@ let app: ChildProcess
 let udp: Socket
 let messages: string[]
 let stream: NodeJS.Timeout | undefined
+let invalidateSession = false
 let acknowledgeDrive = true
 let holdChallenge = false
 let answerChallenge: (() => void) | undefined
@@ -47,6 +48,11 @@ test.beforeAll(async () => {
       if (!holdChallenge) answerChallenge()
     }
     if (name === 'ARM') reply('OK ' + command)
+    if (name === 'DRIVE' && invalidateSession) {
+      invalidateSession = false
+      reply('ERR SESSION ' + request + ' ' + command.split(' ')[2])
+      return
+    }
     if (name === 'DRIVE' && acknowledgeDrive) reply('OK DRIVE ' + session + ' ' + command.split(' ')[2])
   })
   await new Promise<void>(resolve => udp.bind(8888, fakeRover, resolve))
@@ -58,7 +64,7 @@ test.beforeAll(async () => {
   }
   app = spawn(binary, [], {
     env: {
-      ...process.env, ...(testArchive ? { OPENFPV_RECORDINGS: scratch } : {}), OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
+      ...process.env, OPENFPV_STATE_DIR: scratch, ...(testArchive ? { OPENFPV_RECORDINGS: scratch } : {}), OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
       OPENFPV_TLS_CERT: cert, OPENFPV_TLS_KEY: key, OPENFPV_PASSPHRASE_FILE: password,
       OPENFPV_UI: join(root, 'ui/dist'), OPENFPV_MAX_PWM: '35',
     }, stdio: ['ignore', 'ignore', 'pipe'],
@@ -105,15 +111,61 @@ function videoTransform(rotated: boolean, mirrored: boolean) {
   return 'matrix(' + horizontal + ', 0, 0, ' + vertical + ', 0, 0)'
 }
 
+async function japanese(page: Page) {
+  await page.getByRole('button', {name: 'Settings', exact: true}).click()
+  await page.getByRole('combobox', {name: 'Language'}).selectOption('ja')
+  await page.getByRole('button', {name: '操縦', exact: true}).click()
+}
+
+test('English default, offline translations and per-browser persistence', async ({page}) => {
+  test.skip(testArchive)
+  await page.setViewportSize({width: 390, height: 844})
+  await page.goto(origin)
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await expect(page.getByLabel('Operator passphrase')).toBeVisible()
+  const tabs = page.locator('nav button')
+  await tabs.nth(2).click()
+  for (const [code, name] of Object.entries({
+    ja: '設定', 'zh-CN': '设置', ko: '설정', es: 'Ajustes', fr: 'Réglages',
+    de: 'Einstellungen', 'pt-BR': 'Configurações', en: 'Settings',
+  })) {
+    await page.locator('.language select').selectOption(code)
+    await expect(page.locator('html')).toHaveAttribute('lang', code)
+    await expect(tabs.nth(2)).toHaveText(name)
+    for (const index of [2,1,0]) {
+      await tabs.nth(index).click()
+      if (!['ja','zh-CN'].includes(code)) expect((await page.locator('main').innerText()).replace('日本語','').replace('简体中文','')).not.toMatch(/[ぁ-龯]/)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    }
+    await tabs.nth(2).click()
+  }
+  await page.locator('.language select').selectOption('fr')
+  await page.reload()
+  await expect(tabs.nth(2)).toHaveText('Réglages')
+  await page.evaluate(() => localStorage.setItem('openfpv-language', 'unsupported'))
+  await page.reload()
+  await expect(tabs.nth(2)).toHaveText('Settings')
+})
+
 test('shows live data, grants one operator, and stops before rearming', async ({ page, context }) => {
   test.skip(testArchive)
+  test.setTimeout(60000)
   await page.addInitScript(() => {
+    const send = WebSocket.prototype.send
+    WebSocket.prototype.send = function(data) {
+      if (this.url.endsWith('/ws/control')) Object.assign(window, { testOperator: this })
+      send.call(this, data)
+    }
     let axes = [0, 0, 0, 0]
-    const pad = { id: 'Test gamepad', connected: true, index: 0, mapping: 'standard', get axes() { return axes } }
+    const start = { value: 0, pressed: false }
+    Object.assign(window, { setStart: (pressed: boolean) => Object.assign(start, { pressed, value: Number(pressed) }) })
+    const pad = { buttons: { 9: start }, id: 'Test gamepad', connected: true, index: 0, mapping: 'standard', get axes() { return axes } }
+    Object.assign(window, { setConnected: (connected: boolean) => { pad.connected = connected } })
     Object.defineProperty(navigator, 'getGamepads', { value: () => [pad] })
     Object.assign(window, { setTestAxes: (value: number[]) => { axes = value } })
   })
   await page.goto(origin)
+  await japanese(page)
   expect(await page.evaluate(() => window.isSecureContext)).toBe(true)
   await expect(page.getByRole('button', { name: '録画開始' })).toBeDisabled()
   expect((await context.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
@@ -131,6 +183,14 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   const frame = Buffer.from(jpeg, 'base64')
   video(frame)
   await expect(page.getByText('LIVE', { exact: true })).toBeVisible()
+  const nav = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.setViewportSize({ width: 1366, height: 768 })
+  expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true)
+  await nav('全画面').click()
+  await expect(nav('全画面を終了')).toBeVisible()
+  await nav('全画面を終了').click()
+  await nav('設定').click()
+  await expect(page.locator('#video_stop_ms')).toBeDisabled()
   const rotate = page.getByRole('button', { name: '180° 回転' })
   const mirror = page.getByRole('button', { name: '左右反転' })
   const defaultRotated = process.env.VITE_OPENFPV_ROTATE_VIDEO === '1'
@@ -138,21 +198,30 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await expect(rotate).toHaveAttribute('aria-pressed', String(defaultRotated))
   await expect(mirror).toHaveAttribute('aria-pressed', String(defaultMirrored))
   const canvas = page.locator('canvas')
+  await nav('操縦').click()
   await expect(canvas).toHaveCSS('transform', videoTransform(defaultRotated, defaultMirrored))
+  await nav('設定').click()
   await rotate.click()
   await expect(mirror).toHaveAttribute('aria-pressed', String(defaultMirrored))
+  await nav('操縦').click()
   await expect(canvas).toHaveCSS('transform', videoTransform(!defaultRotated, defaultMirrored))
+  await nav('設定').click()
   await mirror.click()
+  await nav('操縦').click()
   await expect(canvas).toHaveCSS('transform', videoTransform(!defaultRotated, !defaultMirrored))
+  await nav('設定').click()
   await page.reload()
+  await nav('設定').click()
   await expect(rotate).toHaveAttribute('aria-pressed', String(!defaultRotated))
   await expect(mirror).toHaveAttribute('aria-pressed', String(!defaultMirrored))
+  await nav('操縦').click()
   await expect(page.getByText('LIVE', { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: '録画開始' }).click()
   const stopRecording = page.getByRole('button', { name: '録画停止' })
   await expect(stopRecording).toBeVisible()
   await sleep(350)
+  await nav('録画').click()
   await stopRecording.click()
   const [saved] = await Promise.all([
     page.waitForEvent('download'),
@@ -187,14 +256,64 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await playback.close()
   await page.bringToFront()
 
-  await expect(page.getByRole('complementary').getByText('-47 dBm')).toBeVisible()
+  await nav('設定').click()
+  await expect(page.locator('dd').filter({hasText:'-47 dBm'})).toBeVisible()
+  await nav('操縦').click()
   const snapshot = await context.request.get(origin + '/api/v1/snapshot.jpg')
   expect(await snapshot.body()).toEqual(frame)
   expect((await context.request.get(origin + '/api/v1/status')).headers()['cache-control']).toBe('no-store')
   await login(page, 'wrong-passphrase')
   await expect(page.getByRole('alert')).toContainText('一致しません')
   await login(page)
-  await expect(page.getByRole('button', { name: '操縦権を手放す' })).toBeVisible()
+  await expect(nav('ARM')).toBeEnabled()
+  const trySave = (ms: number) => page.evaluate(value => new Promise<string>(resolve => {
+    const socket = (window as unknown as {testOperator: WebSocket}).testOperator
+    const handler = (event: MessageEvent) => {
+      const data = JSON.parse(event.data)
+      if (data.type !== 'configured') return
+      socket.removeEventListener('message', handler)
+      resolve(data.result)
+    }
+    socket.addEventListener('message', handler)
+    socket.send(JSON.stringify({ type: 'configure', failsafe: {
+      video_stop_ms: value, hold_ack_ms: 1000, resume_percent: 25, auto_rearm: true,
+    }}))
+  }), ms)
+  expect(await trySave(5100)).toBe('invalid')
+  await nav('設定').click()
+  await expect(nav('操縦権を手放す')).toBeVisible()
+  const stopTime = page.locator('#video_stop_ms')
+  await stopTime.press('Home')
+  await page.locator('.language select').selectOption('en')
+  await expect(page.getByText('Video loss timeout', {exact:false})).toBeVisible()
+  await expect(stopTime).toHaveValue('500')
+  await page.locator('.language select').selectOption('ja')
+  await page.locator('#hold_ack_ms').press('Home')
+  await page.locator('#resume_percent').press('End')
+  await page.getByLabel('通信復旧時に自動で再ARM').uncheck()
+  await nav('基地局に保存').click()
+  await expect(page.getByText(/次のARMから適用/)).toBeVisible()
+  expect(JSON.parse(readFileSync(join(scratch, 'failsafe.json'), 'utf8'))).toEqual({
+    video_stop_ms: 500, hold_ack_ms: 400, auto_rearm: false, resume_percent: 50,
+  })
+  await nav('操縦').click()
+  await nav('ARM').click()
+  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
+  clearInterval(stream)
+  await expect(page.getByText('HOLD・出力ゼロ指令')).toBeVisible({ timeout: 1800 })
+  const manual = messages.length
+  invalidateSession = true
+  await expect.poll(() => messages.slice(manual).includes('STOP')).toBe(true)
+  video(frame)
+  await expect(nav('ARM')).toBeEnabled()
+  await sleep(400)
+  expect(messages.slice(manual).some(m => m.startsWith('ARM? '))).toBe(false)
+  await nav('設定').click()
+  await expect(stopTime).toHaveValue('500')
+  await page.locator('.safety').getByRole('button', {name:'初期値に戻す'}).click()
+  await nav('基地局に保存').click()
+  await expect(stopTime).toHaveValue('5000')
+  await expect(page.getByText(/次のARMから適用/)).toBeVisible()
   const minimum = page.getByLabel('始動 PWM')
   const curve = page.getByLabel('カーブ')
   await expect(minimum).toBeEnabled()
@@ -204,6 +323,7 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await curve.press('End')
   await expect(curve).toHaveValue('3')
 
+  await nav('操縦').click()
   const second = await context.newPage()
   await second.goto(origin)
   await login(second)
@@ -226,8 +346,10 @@ test('shows live data, grants one operator, and stops before rearming', async ({
 
   await arm.click()
   await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
-  await expect(minimum).toBeDisabled()
-  await expect(curve).toBeDisabled()
+  expect(await trySave(1000)).toBe('busy')
+  await expect(nav('設定')).toBeDisabled()
+  await expect(nav('録画')).toBeDisabled()
+  expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true)
   await page.evaluate(() => {
     (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([0, -0.12, 0, 0])
   })
@@ -237,63 +359,102 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   })
   await expect.poll(() => messages.some(message => message.endsWith(' 35 -35'))).toBe(true)
   clearInterval(stream)
-  const hold = page.getByText('ARM 維持中・出力ゼロ指令')
-  await expect(hold).toBeVisible()
-  const paused = messages.length
-  await sleep(2000)
-  // Drop only rover replies after zero was acknowledged, not outbound commands.
-  acknowledgeDrive = false
-  await sleep(2200)
-  await expect(hold).toBeVisible()
-  acknowledgeDrive = true
-  await expect(hold).toBeVisible()
-  video(frame)
-  await sleep(550)
-  await expect(hold).toBeVisible()
-  const duringHold = messages.slice(paused).filter(m => m.startsWith('DRIVE '))
-  expect(duringHold.length).toBeGreaterThan(2)
-  expect(duringHold.every(m => m.endsWith(' 0 0'))).toBe(true)
-  await page.evaluate(() => {
-    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([0, 0, 0, 0])
-  })
-  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
-  expect(messages.slice(paused).some(m => /^(STOP|ARM)/.test(m))).toBe(false)
-  await page.evaluate(() => {
-    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([1, 0, 0, 0])
-  })
-  await expect.poll(() => messages.slice(paused).some(m => m.endsWith(' 35 -35'))).toBe(true)
-  const beforeLoss = messages.length
-  clearInterval(stream)
-  await expect(page.getByText('映像が途切れました')).toBeVisible()
-  await expect(hold).toBeVisible()
-  await stop.click()
-  await expect.poll(() => messages.slice(beforeLoss).includes('STOP')).toBe(true)
-  await expect(arm).toBeDisabled()
+  const setStick = (x: number) => page.evaluate(value => {
+    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([value, 0, 0, 0])
+  }, x)
+  const startButton = (pressed: boolean) => page.evaluate(value => {
+    (window as unknown as { setStart(value: boolean): void }).setStart(value)
+  }, pressed)
+  const hold = page.getByText('HOLD・出力ゼロ指令')
+  const ready = page.getByText('READY・スティック操作待ち')
+  const reconnecting = page.getByText('車体に再接続中', { exact: true })
+  const driving = page.getByText('操縦許可', { exact: true })
+  const zeroOnly = (index: number) => {
+    const drives = messages.slice(index).filter(m => m.startsWith('DRIVE '))
+    expect(drives.length).toBeGreaterThan(0)
+    expect(drives.every(m => m.endsWith(' 0 0'))).toBe(true)
+  }
+  const loss = Date.now()
+  await expect(page.getByText(/VIDEO LOST ・ 操作有効/)).toBeVisible()
   expect((await context.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
-  const stopped = messages.lastIndexOf('STOP')
-  await sleep(200)
-  expect(messages.slice(stopped + 1).some(message => message.startsWith('DRIVE '))).toBe(false)
-
-  await page.evaluate(() => {
-    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([0, 0, 0, 0])
-  })
+  await sleep(Math.max(0, loss + 4100 - Date.now()))
+  await expect(driving).toBeVisible()
+  await setStick(0.5)
   video(frame)
-  await expect(arm).toBeEnabled()
-  expect(messages.slice(stopped + 1).some(message => message.startsWith('DRIVE '))).toBe(false)
-  await arm.click()
-  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
+  await expect(page.getByText(/VIDEO LOST ・ 操作有効/)).toBeHidden()
+  await expect(driving).toBeVisible()
+  await sleep(250)
+  clearInterval(stream)
+  await expect(hold).toBeVisible({ timeout: 7000 })
+  const paused = messages.length
+  await sleep(250)
+  acknowledgeDrive = false
+  await sleep(2100)
+  await expect(hold).toBeVisible()
+  acknowledgeDrive = true
+  video(frame)
+  await expect(ready).toBeVisible()
+  await setStick(0.53)
+  await sleep(150)
+  await setStick(0.25)
+  await sleep(200)
+  await expect(ready).toBeVisible()
+  zeroOnly(paused)
+  expect(messages.slice(paused).some(m => /^(STOP|ARM)/.test(m))).toBe(false)
+  await setStick(0.5)
+  await expect(driving).toBeVisible()
+  await expect.poll(() => messages.slice(paused).some(m => m.endsWith(' 35 -35'))).toBe(true)
+
+  // Simulate a dead radio, then require a fresh ARM and zero acknowledgment.
+  clearInterval(stream)
+  acknowledgeDrive = false
+  const lost = messages.length
+  await expect(reconnecting).toBeVisible()
+  expect(messages.slice(lost).includes('STOP')).toBe(true)
+  const retry = messages.length
+  acknowledgeDrive = true
+  video(frame)
+  await expect(ready).toBeVisible()
+  expect(messages.slice(retry).some(m => m.startsWith('ARM? '))).toBe(true)
+  await setStick(0)
+  await sleep(200)
+  zeroOnly(retry)
+  await setStick(0.7)
+  await expect(driving).toBeVisible()
   acknowledgeDrive = false
   clearInterval(stream)
-  await page.waitForFunction(() => document.querySelector('.video-hold') !== null, undefined, { timeout: 2000 })
-  const noAck = messages.length
-  video(frame)
-  await expect.poll(() => messages.slice(noAck).includes('STOP')).toBe(true)
-  expect(messages.slice(noAck).filter(m => m.startsWith('DRIVE ')).every(m => m.endsWith(' 0 0'))).toBe(true)
-  await expect(page.getByText(/ゼロ指令応答が400 ms途絶/)).toBeVisible()
+  await expect(reconnecting).toBeVisible()
+  await startButton(true)
+  await expect(page.getByText('ARM 待ち', { exact: true })).toBeVisible()
+  const stopped = messages.length
   acknowledgeDrive = true
+  video(frame)
+  await setStick(0)
+  await sleep(900)
+  expect(messages.slice(stopped).some(m => /^(DRIVE|ARM)/.test(m))).toBe(false)
+  await startButton(false)
+  await sleep(200)
+  await startButton(true)
+  await expect(driving).toBeVisible()
+  await sleep(200)
+  await expect(driving).toBeVisible()
+  await startButton(false)
+  const expired = messages.length
+  invalidateSession = true
+  await expect.poll(() => messages.slice(expired).some(m => m.startsWith('ARM? '))).toBe(true)
+  await expect(ready).toBeVisible()
+  const setConnected = (value: boolean) => page.evaluate(connected => {
+    (window as unknown as { setConnected(value: boolean): void }).setConnected(connected)
+  }, value)
+  const beforeUnplug = messages.length
+  await setConnected(false)
+  await expect.poll(() => messages.slice(beforeUnplug).includes('STOP')).toBe(true)
+  await setConnected(true)
   await expect(arm).toBeEnabled()
+  await sleep(300)
+  expect(messages.slice(beforeUnplug).some(m => m.startsWith('ARM? '))).toBe(false)
   await arm.click()
-  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
+  await expect(driving).toBeVisible()
   const beforeHide = messages.length
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
@@ -307,6 +468,7 @@ test('shows live data, grants one operator, and stops before rearming', async ({
 test('station archive records, plays and downloads over HTTPS', async ({ page }) => {
   test.skip(!testArchive, 'Requires Python GStreamer with VP8 and Opus')
   await page.goto(origin)
+  await japanese(page)
   const jpeg = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
   video(Buffer.from(jpeg, 'base64'))
   await login(page)
@@ -315,13 +477,24 @@ test('station archive records, plays and downloads over HTTPS', async ({ page })
     body: JSON.stringify({ rotated: false, mirrored: false, mic: false }),
   })).status)
   expect(denied).toBe(403)
+  const navigate = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await navigate('録画')
+  await expect(page.getByText(/GiB/)).toBeVisible()
   await page.getByLabel('車体マイク').check()
   const start = page.waitForResponse(r => r.url().endsWith('/recordings/start'))
   await page.getByRole('button', { name: '録画開始' }).click()
   expect((await start).status()).toBe(202)
   const stop = page.getByRole('button', { name: '録画停止' })
   await expect(stop).toBeEnabled()
+  await navigate('操縦')
+  await expect(stop).toBeEnabled()
+  await navigate('設定')
+  await page.locator('.language select').selectOption('de')
+  await expect(page.locator('.timer')).toBeVisible()
+  await page.locator('.language select').selectOption('ja')
   await sleep(1000)
+  await navigate('録画')
+  await expect(page.locator('.timer')).not.toHaveText('● REC 00:00:00')
   await stop.click()
   await expect(page.getByRole('button', { name: '再生' }), failure).toBeVisible({ timeout: 12000 })
   await page.getByRole('button', { name: '再生' }).click()
@@ -332,6 +505,8 @@ test('station archive records, plays and downloads over HTTPS', async ({ page })
   expect(file.suggestedFilename()).toMatch(/\.webm$/)
   const reader = await page.context().browser()!.newPage({ ignoreHTTPSErrors: true })
   await reader.goto(origin)
+  await japanese(reader)
+  await reader.getByRole('button', {name:'録画',exact:true}).click()
   await reader.locator('#archive-pass').fill(passphrase)
   await reader.getByRole('button', { name: '録画一覧を開く' }).click()
   await expect(reader.getByText('ダウンロード', { exact: true })).toBeVisible()

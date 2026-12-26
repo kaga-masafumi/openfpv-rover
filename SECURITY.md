@@ -21,17 +21,16 @@
   Valid commands that arrive in increasing order while the session is still
   active can be delayed in the network. UDP control also permits packet loss,
   including loss of a STOP datagram.
-- The Web station requests STOP on input expiry. During a video gap
-  it can keep an existing session alive with zero PWM commands only. HOLD
-  begins on an input reporting a missing or at least 350 ms old frame.
-  Without HOLD, the 500 ms stale-frame cutoff requests STOP. Age starts
-  at station receipt of the last chunk and excludes delays before receipt.
-  HOLD has no fixed duration. It requires continued operator input and
-  acknowledgments of zero commands. The first acknowledgment must arrive
-  within 400 ms. Subsequent gaps of 3 s trigger STOP. Resuming requires
-  100 ms of centered input with video and zero acknowledgments under
-  200 ms old, followed by a new stick movement.
-  STOP requires a new manual ARM. Supervise CLI and API operation directly.
+- The Web station accepts live inputs during video loss for up to **5 seconds**
+  from receipt of the last displayed frame. Delays before station receipt are
+  excluded. Keep the rover in sight. VIDEO LOST warns at 500 ms. HOLD sends
+  zero at the configured cutoff (0.5–5 s, default 5 s) or after 400 ms without fresh drive confirmations.
+- By default, an operator who stays connected can automatically regain a rover ARM session
+  after radio loss or even a rover restart. The station requires fresh video,
+  a zero acknowledgment and a new outward stick movement before driving.
+  Press STOP before approaching the rover and isolate motor power for servicing.
+  Operator input expiry (250 ms), explicit STOP, focus or controller loss and
+  operator disconnect cancel recovery. Supervise CLI and API operation directly.
 - Test with wheels off the ground and an independent motor-power cutoff.
   The actual stop time includes scheduling, network behavior and motor dynamics.
   Keep the physical cutoff accessible during all powered-wheel tests.
@@ -62,14 +61,13 @@ STOP、検知したWi-Fi切断、監視タイマー満了でセッションは�
 では延長しません。有効なセッション内で連番順に到着した走行指令は遅延していても受理され得ます。
 UDPではSTOPも欠損し得るため、異常終了や途絶時の停止はウォッチドッグにも依存します。
 
-Web 基地局は操作入力が途絶えると STOP を要求します。ARM 中に描画済み映像が不明または
-350 ms 以上古い入力を受けると HOLD に入り、左右ゼロの走行指令だけを送ります。
-操作入力とゼロ指令への応答が続く限り HOLD の時間制限はありません。
-映像とゼロ指令への応答がともに200 ms未満の状態で中立を100 ms確認した後、新たにスティックを倒すと走行できます。
-HOLD へ移れず映像が500 ms経過した場合、HOLD開始から400 ms以内に最初のゼロ指令応答がない場合、
-または受理確認後の応答途絶が3秒に達した場合は STOP を要求します。
-映像の鮮度は、描画済みフレームの最後のチャンクを基地局が受信した時刻で判定します。
-受信前の滞留はこの判定に現れません。STOP 後の復旧にはスティックを中立にして再度 ARM を押す必要があります。
+Web 基地局では、最後に描画したフレームの基地局受信から500 msで警告し、映像だけの途絶時は
+最大5秒間、新しい操作入力に従って走行できます。受信前の遅れは含みません。必ず車体を目視してください。
+映像途絶の設定時間（0.5〜5秒、初期値5秒）に達するか走行応答が400 ms途絶えるとゼロ出力を指令します。
+自動再ARMが有効で同じ操縦接続が続いていれば、無線切断や車体再起動後も基地局が自動で再ARMする場合があります。
+映像とゼロ指令への応答がともに200 ms未満になってから、新たにスティックを倒すと走行を再開します。
+手動STOP、操作入力の250 ms途絶、画面離脱、パッド切断、操縦接続終了で復帰を取り消します。
+車体に近づく前にSTOPし、整備前にモーター電源を遮断してください。
 CLI/APIの使用時は直接状況を監視し、AI経由で操作する場合も人間が操縦許可を管理してください。
 車輪を浮かせた試験から開始し、独立した物理電源遮断手段を確保してください。
 

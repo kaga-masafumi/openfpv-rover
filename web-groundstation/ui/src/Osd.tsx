@@ -1,3 +1,4 @@
+import { useLanguage } from './i18n'
 import { useState } from 'react'
 import './osd.css'
 
@@ -31,17 +32,18 @@ export function useOsdItems() {
 }
 
 export function OsdSettings({ hidden, update, enabled }: ReturnType<typeof useOsdItems> & { enabled: boolean }) {
-  return <section id="osd-settings" aria-label="OSD 表示項目">
+  const { t } = useLanguage()
+  return <section id="osd-settings" aria-label={t('OSD 表示項目')}>
     <div className="settings-heading">
-      <h2>OSD 表示項目</h2>
-      <button className="secondary" disabled={!hidden.length} onClick={() => update([])}>初期設定に戻す</button>
+      <h2>{t('OSD 表示項目')}</h2>
+      <button className="secondary" disabled={!hidden.length} onClick={() => update([])}>{t('初期設定に戻す')}</button>
     </div>
-    {!enabled && <p className="hint">OSD はオフです。上の OSD ボタンで表示できます。</p>}
+    {!enabled && <p className="hint">{t('OSD はオフです。上の OSD ボタンで表示できます。')}</p>}
     <div className="osd-options">
       {items.map(item => <label key={item}>
         <input type="checkbox" checked={!hidden.includes(item)}
           onChange={event => update(event.target.checked ? hidden.filter(id => id !== item) : [...hidden, item])} />
-        {labels[item]}
+        {t(labels[item])}
       </label>)}
     </div>
   </section>
@@ -49,7 +51,7 @@ export function OsdSettings({ hidden, update, enabled }: ReturnType<typeof useOs
 
 type Props = {
   hidden: Item[]
-  mode: 'idle' | 'arming' | 'armed' | 'stopping' | 'offline' | 'unknown'
+  mode: 'idle' | 'arming' | 'armed' | 'hold' | 'ready' | 'reconnecting' | 'stopping' | 'offline' | 'unknown'
   signal: number | null
   motors: [number, number] | null
   age: number

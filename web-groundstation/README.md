@@ -16,11 +16,30 @@ npx playwright install chromium
 npm test
 ```
 
-The Chromium test also needs OpenSSL and Linux loopback networking. It uses a synthetic JPEG, an emulated UDP peer, and a virtual gamepad. It does not contact a physical rover.
+Run `OPENFPV_TEST_ARCHIVE=1 npm test -- -g "station archive"` separately with the recording dependencies below to exercise server recording and playback. The Chromium test also needs OpenSSL and Linux loopback networking. It uses a synthetic JPEG, an emulated UDP peer, and a virtual gamepad. It does not contact a physical rover.
+
+### Console
+
+The console starts in English. Use **Settings → Language** to select English, Japanese, Simplified Chinese, Korean, Spanish, French, German or Brazilian Portuguese. All translations work offline. Viewers can change the language without taking control. The choice is saved in this browser for this station URL.
+
+**Drive** opens the live pilot view. Select the expand icon for fullscreen. The assigned ARM button works only here. Disarm before moving to **Recordings** or **Settings**. The recording button remains available on the pilot view. Switching views keeps the capture and operator connection alive.
+
+**Settings** shows the throttle curve, live stick positions, gamepad binding, video orientation and OSD options. These preferences are local to the browser. The failsafe panel is shared across the station. An idle operator can edit the values and select **Save to station**. **Restore defaults** stages defaults for review before saving.
+
+| Failsafe | Range | Default |
+| --- | --- | --- |
+| Video timeout | 0.5–5 s | 5 s |
+| HOLD acknowledgment gap after the first zero acknowledgment | 0.4–3 s | 3 s |
+| Automatic re-ARM after a lost rover session | on/off | on |
+| New outward stick movement from READY | 10–50% | 15% |
+
+Operator input expiry (250 ms), the initial zero acknowledgment deadline (400 ms), and firmware watchdog (500 ms) are fixed. Disabling automatic re-ARM requires manual ARM after rover session loss. A video-only HOLD can still resume through READY within the original session.
+
+The station loads `failsafe.json` from `OPENFPV_STATE_DIR`, the systemd state directory, or `$HOME/.local/state/openfpv-groundstation` in that order. Missing files use defaults. Invalid files prevent startup. The status API reports `failsafe`. Send `{"type":"configure","failsafe":{"video_stop_ms":5000,"hold_ack_ms":3000,"auto_rearm":true,"resume_percent":15}}` over the authenticated operator WebSocket. A `configured` reply includes the effective values and a result of `saved`, `invalid`, `busy` or `write_error`. Only a successful atomic replacement changes the active settings.
 
 The video panel remembers **180° 回転** (rotate 180°) and **左右反転** (mirror horizontally) independently per browser. Set `VITE_OPENFPV_ROTATE_VIDEO=1` or `VITE_OPENFPV_MIRROR_VIDEO=1` when running `npm run build` to set either default for new browsers.
 
-Toggle **OSD** to show or hide the overlay. Open **OSD 設定** to select individual indicators and guides. **初期設定に戻す** restores all nine items. The browser remembers these selections even when the overlay is off. The overlay shows the station's control state, recording indicator, Wi-Fi signal and signed left/right PWM telemetry. Bars show magnitude on a 0–255 scale, with amber for reverse. FRAME is time since the browser last drew a frame, not camera-to-display latency. The center marker is fixed. Recordings exclude the overlay.
+Toggle **OSD** to show or hide the overlay. Use **設定 → 映像・OSD** to select individual indicators and guides. **初期設定に戻す** restores all nine items. The browser remembers these selections even when the overlay is off. The overlay shows the station's control state, recording indicator, Wi-Fi signal and signed left/right PWM telemetry. Bars show magnitude on a 0–255 scale, with amber for reverse. FRAME is time since the browser last drew a frame, not camera-to-display latency. The center marker is fixed. Recordings exclude the overlay.
 
 ### Station recording
 
@@ -28,7 +47,7 @@ The Linux service writes WebM clips to its private persistent state directory in
 
 With operator access and live video, select **録画開始** and then **録画停止**. Wait for **基地局に保存しました**. The station records up to 20 fps with the orientation selected at start, without OSD. Optional microphone audio is encoded as Opus. Loss of the operator session or five seconds without new video finalizes the clip. Leave the station powered until saving finishes. An abrupt power cut can leave an incomplete .part file. Recording stops below 2 GiB free and never deletes older clips.
 
-Use **基地局の録画一覧** to play or download clips. Other devices can enter the operator passphrase in the library for 30 minutes of read access without taking control. Playback in the console requires disarmed state. Recordings contain private data. Keep them out of Git.
+Use **録画 → 基地局の録画** to play or download clips. Other devices can enter the operator passphrase in the library for 30 minutes of read access without taking control. Playback in the console requires disarmed state. Recordings contain private data. Keep them out of Git.
 
 ### Browser-only fallback when OPENFPV_RECORDINGS is unset
 
@@ -40,7 +59,7 @@ Recording samples the latest displayed frame at up to 20 fps. The live view cont
 
 On Linux, the optional kiosk launcher runs under a dedicated unprivileged account. With `OPENFPV_FIELD_UID` set to its numeric UID and a service-owned `RuntimeDirectory=openfpv-field` (mode 0711), the launcher can request a single-use ticket via `/run/openfpv-field/login.sock`. The station verifies the local UID. Tickets expire after 60 seconds. The browser exchanges the ticket over WSS for a random reconnect key held in the kiosk tab’s session storage. A new ticket exchange or station restart invalidates the previous session for future connections. Restart the launcher after restarting the server. Treat physical access to the field PC as operator access.
 
-The kiosk reconnects after an unexpected control disconnect and requires manual ARM again. Explicitly releasing control stops automatic retries. Select **操縦権を取得** to reclaim it. Other browsers still require the operator passphrase.
+The kiosk reconnects after an unexpected control disconnect and requires manual ARM again. Explicitly releasing control stops automatic retries. Select **Take control** to reclaim it. Other browsers still require the operator passphrase.
 
 ### Optional rover audio
 
@@ -77,9 +96,16 @@ sudo systemctl restart openfpv-groundstation
 
 Read the generated operator passphrase locally from `/etc/openfpv-groundstation/operator-passphrase`. In a desktop Chromium browser, connect a standard-mapped gamepad and press a gamepad button so it becomes visible to the page. Acquire the operator connection, center the left stick, and select **ARM**. Push that stick vertically for forward or reverse, diagonally for an arc, or horizontally to turn in place. Select **STOP** or press Escape to request a stop. Run the [hardware test plan](../HARDWARE_TEST_PLAN.md) before ground driving.
 
-While disarmed, choose **ARM ボタン** to bind a standard gamepad button (labels follow the F310/Xbox layout). The default is **START**. Select **割り当てなし** to disable gamepad arming. The browser remembers this setting. With a fresh video feed, operator access, window focus and the left stick centered, release the button and then hold it for 0.6 seconds. Each hold requests ARM once. After STOP or a disconnect, release and press again. A held button never automatically rearms the rover.
+While disarmed, choose **ARM ボタン** to bind a standard gamepad button (labels follow the F310/Xbox layout). The default is **START**. Select **割り当てなし** to disable gamepad arming. The browser remembers this setting. With a fresh video feed, operator access, window focus and the left stick centered, release the button and then hold it for 0.6 seconds. Release the button and press it again to cancel ARM immediately, including during recovery.
 
-During a video interruption, **HOLD** keeps the current ARM session at zero PWM as long as operator input and rover acknowledgments continue. There is no fixed HOLD duration. Center the stick until HOLD clears, then move it again. Recovery requires 100 ms of centered input with both displayed frames and zero-command acknowledgments under 200 ms old. The station requests STOP on input timeout (250 ms), no initial zero acknowledgment within 400 ms, or a subsequent acknowledgment gap of 3 s. After STOP, Wi-Fi disconnect or watchdog expiry, ARM manually.
+The following timing and recovery behavior assumes the default settings. **Video loss can leave driving enabled for up to five seconds.** Maintain direct sight of the rover and keep a motor power cutoff available. After 500 ms without a fresh displayed frame, VIDEO LOST shows the remaining time. If drive confirmations and browser inputs continue, the latest stick commands still apply until five seconds from station receipt of the last displayed frame. This grace period does not apply to initial ARM, snapshots or recording.
+
+- **HOLD** sends zero PWM at the five-second limit or when drive confirmations age to 400 ms.
+- **RECONNECTING** retains driving permission only in the same operator connection. The station requests STOP and negotiates a fresh rover session after link failure, including loss of the first zero acknowledgment for 400 ms or later zero acknowledgments for 3 s. The rover still disarms on Wi-Fi loss or watchdog expiry.
+- **READY** requires both a displayed frame and an acknowledged zero command under 200 ms old. The current stick position becomes the baseline. Move outward by 15% of axis travel to drive. Returning toward center updates the baseline without starting motion. Full deflection may require backing off slightly before moving outward.
+- STOP, Escape, the assigned button, loss of focus, controller disconnect, input timeout (250 ms) or losing the operator connection revoke permission. Reconnecting a browser or restarting the station requires manual ARM.
+
+The status API and control ticks add `hold`, `reconnecting` and `ready` control states. Operator ticks include `video_remaining_ms` during the video warning and null otherwise.
 
 Adjust the starting PWM and throttle curve while disarmed. The browser remembers those settings and submits them at ARM. The station caps requests at `OPENFPV_MAX_PWM`, ramps increases, and commands zero immediately at neutral. Station defaults are configurable with `OPENFPV_START_PWM` (0 by default) and `OPENFPV_THROTTLE_CURVE` (1.0 by default).
 
