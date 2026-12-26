@@ -272,6 +272,11 @@ void handleUdpOnce(const IPAddress &operator_ip, bool operator_configured, unsig
     reply("ERR SOURCE\n");
     return;
   }
+  if (!strcmp(buf, "MIC") || !strcmp(buf, "MIC_OFF")) {
+    if (g_stream_address.load() == static_cast<uint32_t>(remote_ip))
+      requestMic(!strcmp(buf, "MIC"));
+    return;
+  }
   if (cmd.kind == control::Kind::Stop) {
     motion_lease.disarm();
     stopAll();
@@ -382,6 +387,7 @@ void controlTask(void * /*param*/) {
     if (!online || epoch != disconnect_epoch) {
       motion_lease.disarm();
       stopAll();
+      requestMic(false);
       if (!g_fixed_stream_ip) g_stream_address.store(0);
       if (socket_ready) udpCtrl.stop();
       socket_ready = false;

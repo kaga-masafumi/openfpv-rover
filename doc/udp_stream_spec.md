@@ -73,3 +73,17 @@ nominal 500 ms threshold detects missing fresh arrivals under normal
 conditions. Measure absolute display latency separately. Delays before the
 datagram is read, including buffering in the camera, network or kernel, are
 outside this measurement. The video header and telemetry format remain unchanged.
+
+## Optional XIAO Sense microphone
+
+The station sends ASCII `MIC` to UDP 8888 every 500 ms while recording with audio.
+The source must match both CONTROL_SOURCE_IP and the video destination.
+`MIC_OFF` requests shutdown. The rover expires the request after 1500 ms without renewal.
+Neither command arms the motors or renews a motion lease. These packets are unauthenticated.
+Audio goes to UDP 5001 on the station. Each 648-byte datagram consists of ASCII `PCM1`,
+a little-endian uint32 packet sequence and 320 signed little-endian 16-bit mono samples
+at 16 kHz (20 ms). Sequence gaps may cause silence. There is no retransmission.
+The operator's first control tick includes an ephemeral audio key. Send it as the first
+text message to `/ws/audio`, then send `recording` every 500 ms. Each binary response
+is the UDP payload without the four-byte magic. The station closes the relay on
+operator disconnect or missing heartbeats.

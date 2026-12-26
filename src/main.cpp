@@ -199,6 +199,9 @@ void setup() {
                               IMU_TASK_CORE) != pdPASS) {
     usb_console::println("Failed to start IMU task");
   }
+  if (xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 1, nullptr, 0) != pdPASS) {
+    usb_console::println("Microphone unavailable");
+  }
 }
 
 void loop() {

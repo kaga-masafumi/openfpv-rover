@@ -6,6 +6,11 @@ After=openfpv-groundstation-ap.service
 [Service]
 Type=simple
 DynamicUser=yes
+StateDirectory=openfpv-groundstation
+StateDirectoryMode=0700
+Environment=OPENFPV_RECORDINGS=/var/lib/openfpv-groundstation
+KillMode=mixed
+TimeoutStopSec=20
 EnvironmentFile=/etc/openfpv-groundstation/station.env
 Environment=OPENFPV_UI=/opt/openfpv-groundstation/ui
 Environment=OPENFPV_TLS_CERT=%d/tls-cert

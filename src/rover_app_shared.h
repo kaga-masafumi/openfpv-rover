@@ -66,6 +66,9 @@ constexpr float HEADING_KP = 1.4f;
 constexpr int HEADING_CORR_MAX = 60;
 
 
+void requestMic(bool enabled);
+void audioTask(void *);
+
 extern WiFiUDP udpCtrl;
 extern WiFiUDP udpVideo;
 extern volatile uint16_t g_frame_id;

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -12,11 +12,13 @@ const fakeRover = '127.0.0.2'
 const passphrase = 'test-only-operator-passphrase'
 const root = resolve(process.cwd(), '..')
 
+const testArchive = process.env.OPENFPV_TEST_ARCHIVE === '1'
 let scratch: string
 let app: ChildProcess
 let udp: Socket
 let messages: string[]
 let stream: NodeJS.Timeout | undefined
+let acknowledgeDrive = true
 let holdChallenge = false
 let answerChallenge: (() => void) | undefined
 let failure = ''
@@ -45,12 +47,18 @@ test.beforeAll(async () => {
       if (!holdChallenge) answerChallenge()
     }
     if (name === 'ARM') reply('OK ' + command)
-    if (name === 'DRIVE') reply('OK DRIVE ' + session + ' ' + command.split(' ')[2])
+    if (name === 'DRIVE' && acknowledgeDrive) reply('OK DRIVE ' + session + ' ' + command.split(' ')[2])
   })
   await new Promise<void>(resolve => udp.bind(8888, fakeRover, resolve))
-  app = spawn(join(root, 'target/release/openfpv-groundstation'), [], {
+  let binary = join(root, 'target/release/openfpv-groundstation')
+  if (testArchive) {
+    copyFileSync(binary, join(scratch, 'station'))
+    binary = join(scratch, 'station')
+    copyFileSync(join(root, 'deploy/record.py'), join(scratch, 'record.py'))
+  }
+  app = spawn(binary, [], {
     env: {
-      ...process.env, OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
+      ...process.env, ...(testArchive ? { OPENFPV_RECORDINGS: scratch } : {}), OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
       OPENFPV_TLS_CERT: cert, OPENFPV_TLS_KEY: key, OPENFPV_PASSPHRASE_FILE: password,
       OPENFPV_UI: join(root, 'ui/dist'), OPENFPV_MAX_PWM: '35',
     }, stdio: ['ignore', 'ignore', 'pipe'],
@@ -98,6 +106,7 @@ function videoTransform(rotated: boolean, mirrored: boolean) {
 }
 
 test('shows live data, grants one operator, and stops before rearming', async ({ page, context }) => {
+  test.skip(testArchive)
   await page.addInitScript(() => {
     let axes = [0, 0, 0, 0]
     const pad = { id: 'Test gamepad', connected: true, index: 0, mapping: 'standard', get axes() { return axes } }
@@ -178,7 +187,7 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await playback.close()
   await page.bringToFront()
 
-  await expect(page.getByText('-47 dBm')).toBeVisible()
+  await expect(page.getByRole('complementary').getByText('-47 dBm')).toBeVisible()
   const snapshot = await context.request.get(origin + '/api/v1/snapshot.jpg')
   expect(await snapshot.body()).toEqual(frame)
   expect((await context.request.get(origin + '/api/v1/status')).headers()['cache-control']).toBe('no-store')
@@ -227,10 +236,38 @@ test('shows live data, grants one operator, and stops before rearming', async ({
     (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([1, 0, 0, 0])
   })
   await expect.poll(() => messages.some(message => message.endsWith(' 35 -35'))).toBe(true)
+  clearInterval(stream)
+  const hold = page.getByText('ARM 維持中・出力ゼロ指令')
+  await expect(hold).toBeVisible()
+  const paused = messages.length
+  await sleep(2000)
+  // Drop only rover replies after zero was acknowledged, not outbound commands.
+  acknowledgeDrive = false
+  await sleep(2200)
+  await expect(hold).toBeVisible()
+  acknowledgeDrive = true
+  await expect(hold).toBeVisible()
+  video(frame)
+  await sleep(550)
+  await expect(hold).toBeVisible()
+  const duringHold = messages.slice(paused).filter(m => m.startsWith('DRIVE '))
+  expect(duringHold.length).toBeGreaterThan(2)
+  expect(duringHold.every(m => m.endsWith(' 0 0'))).toBe(true)
+  await page.evaluate(() => {
+    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([0, 0, 0, 0])
+  })
+  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
+  expect(messages.slice(paused).some(m => /^(STOP|ARM)/.test(m))).toBe(false)
+  await page.evaluate(() => {
+    (window as unknown as { setTestAxes(value: number[]): void }).setTestAxes([1, 0, 0, 0])
+  })
+  await expect.poll(() => messages.slice(paused).some(m => m.endsWith(' 35 -35'))).toBe(true)
   const beforeLoss = messages.length
   clearInterval(stream)
-  await expect.poll(() => messages.slice(beforeLoss).includes('STOP')).toBe(true)
   await expect(page.getByText('映像が途切れました')).toBeVisible()
+  await expect(hold).toBeVisible()
+  await stop.click()
+  await expect.poll(() => messages.slice(beforeLoss).includes('STOP')).toBe(true)
   await expect(arm).toBeDisabled()
   expect((await context.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
   const stopped = messages.lastIndexOf('STOP')
@@ -245,6 +282,18 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   expect(messages.slice(stopped + 1).some(message => message.startsWith('DRIVE '))).toBe(false)
   await arm.click()
   await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
+  acknowledgeDrive = false
+  clearInterval(stream)
+  await page.waitForFunction(() => document.querySelector('.video-hold') !== null, undefined, { timeout: 2000 })
+  const noAck = messages.length
+  video(frame)
+  await expect.poll(() => messages.slice(noAck).includes('STOP')).toBe(true)
+  expect(messages.slice(noAck).filter(m => m.startsWith('DRIVE ')).every(m => m.endsWith(' 0 0'))).toBe(true)
+  await expect(page.getByText(/ゼロ指令応答が400 ms途絶/)).toBeVisible()
+  acknowledgeDrive = true
+  await expect(arm).toBeEnabled()
+  await arm.click()
+  await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
   const beforeHide = messages.length
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
@@ -253,4 +302,39 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await expect.poll(() => messages.slice(beforeHide).includes('STOP')).toBe(true)
   await expect(page.getByText('ローバーから STOP 応答を受信')).toBeVisible()
   await expect(arm).toBeDisabled()
+})
+
+test('station archive records, plays and downloads over HTTPS', async ({ page }) => {
+  test.skip(!testArchive, 'Requires Python GStreamer with VP8 and Opus')
+  await page.goto(origin)
+  const jpeg = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
+  video(Buffer.from(jpeg, 'base64'))
+  await login(page)
+  const denied = await page.evaluate(async () => (await fetch('/api/v1/recordings/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rotated: false, mirrored: false, mic: false }),
+  })).status)
+  expect(denied).toBe(403)
+  await page.getByLabel('車体マイク').check()
+  const start = page.waitForResponse(r => r.url().endsWith('/recordings/start'))
+  await page.getByRole('button', { name: '録画開始' }).click()
+  expect((await start).status()).toBe(202)
+  const stop = page.getByRole('button', { name: '録画停止' })
+  await expect(stop).toBeEnabled()
+  await sleep(1000)
+  await stop.click()
+  await expect(page.getByRole('button', { name: '再生' }), failure).toBeVisible({ timeout: 12000 })
+  await page.getByRole('button', { name: '再生' }).click()
+  await expect.poll(() => page.locator('video').evaluate(v => v.videoWidth)).toBe(300)
+  const download = page.waitForEvent('download')
+  await page.getByText('ダウンロード', { exact: true }).click()
+  const file = await download
+  expect(file.suggestedFilename()).toMatch(/\.webm$/)
+  const reader = await page.context().browser()!.newPage({ ignoreHTTPSErrors: true })
+  await reader.goto(origin)
+  await reader.locator('#archive-pass').fill(passphrase)
+  await reader.getByRole('button', { name: '録画一覧を開く' }).click()
+  await expect(reader.getByText('ダウンロード', { exact: true })).toBeVisible()
+  await reader.close()
+  expect(readFileSync(await file.path()).subarray(0, 4).toString('hex')).toBe('1a45dfa3')
 })

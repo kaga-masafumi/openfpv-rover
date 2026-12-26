@@ -57,6 +57,7 @@ install -d -m 0700 "$config"
 tar -C /etc/NetworkManager -czf "$config/networkmanager-before-install.tgz" system-connections
 install -d -m 0755 "$install_dir" "$install_dir/ui"
 install -m 0755 "$stage/openfpv-groundstation" "$install_dir/"
+install -m 0644 "$stage/deploy/record.py" "$install_dir/"
 cp -R "$stage/ui/." "$install_dir/ui/"
 chmod -R a+rX "$install_dir/ui"
 install -m 0644 "$stage/deploy/"*.service /etc/systemd/system/

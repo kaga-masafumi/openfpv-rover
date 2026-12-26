@@ -1,4 +1,7 @@
+mod archive;
+mod audio;
 mod control;
+mod field;
 mod video;
 
 use std::{
@@ -35,8 +38,11 @@ use video::{Frame, Reassembly, VIDEO_AGE};
 
 #[derive(Clone)]
 struct App {
+    archive: Arc<archive::Archive>,
     rover: Arc<Rover>,
     operator: Arc<Semaphore>,
+    tickets: Arc<field::Tickets>,
+    audio_key: watch::Sender<Option<String>>,
     passphrase: Arc<str>,
     origin: Arc<str>,
     authority: Arc<str>,
@@ -137,6 +143,7 @@ fn age_ms(time: Instant) -> u64 {
 
 #[derive(Serialize)]
 struct Status {
+    archive: Option<serde_json::Value>,
     connected: bool,
     control: ControlState,
     control_available: bool,
@@ -156,6 +163,7 @@ async fn status(State(app): State<App>) -> Json<Status> {
     let pong = *rover.pong.borrow();
     let telemetry = rover.telemetry.borrow().clone();
     Json(Status {
+        archive: app.archive.status(),
         connected: pong.is_some_and(|value| value.elapsed() < Duration::from_secs(3)),
         control: *rover.control.borrow(),
         control_available: rover.command.is_some(),
@@ -182,19 +190,24 @@ async fn snapshot(State(app): State<App>) -> Response {
     }
 }
 
-fn same_origin(headers: &HeaderMap, app: &App) -> bool {
-    headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        == Some(&app.origin)
-        && headers
-            .get(header::HOST)
-            .and_then(|value| value.to_str().ok())
-            == Some(&app.authority)
+fn same_origin(headers: &HeaderMap, uri: &axum::http::Uri, app: &App) -> bool {
+    // HTTP/2 carries :authority on the URI and may omit Host.
+    // If both are supplied they must agree with the configured station.
+    let host = headers.get(header::HOST);
+    let authority = uri.authority();
+    headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) == Some(app.origin.as_ref())
+        && (host.is_some() || authority.is_some())
+        && host.is_none_or(|v| v.as_bytes() == app.authority.as_bytes())
+        && authority.is_none_or(|v| v.as_str() == app.authority.as_ref())
 }
 
-async fn control_ws(State(app): State<App>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if !same_origin(&headers, &app) {
+async fn control_ws(
+    State(app): State<App>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !same_origin(&headers, &uri, &app) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if app.rover.command.is_none() {
@@ -202,11 +215,16 @@ async fn control_ws(State(app): State<App>, headers: HeaderMap, ws: WebSocketUpg
     }
     ws.max_message_size(1024)
         .max_frame_size(1024)
-        .on_upgrade(|socket| control::serve(socket, app))
+        .on_upgrade(move |socket| control::serve(socket, app))
 }
 
-async fn video_ws(State(app): State<App>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if !same_origin(&headers, &app) {
+async fn video_ws(
+    State(app): State<App>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !same_origin(&headers, &uri, &app) {
         return StatusCode::FORBIDDEN.into_response();
     }
     ws.max_message_size(64)
@@ -455,9 +473,15 @@ async fn main() -> Result<()> {
     } else {
         bind.to_string()
     };
+    let tickets = Arc::new(field::Tickets::default());
+    tickets.start()?;
+    let archive = Arc::new(archive::Archive::new(env::var_os("OPENFPV_RECORDINGS").map(PathBuf::from)));
     let app = App {
+        archive: archive.clone(),
+        tickets,
         rover: rover.clone(),
         operator: Arc::new(Semaphore::new(1)),
+        audio_key: watch::channel(None).0,
         passphrase: Arc::from(passphrase),
         origin: Arc::from(format!("https://{authority}")),
         authority: Arc::from(authority),
@@ -466,8 +490,14 @@ async fn main() -> Result<()> {
         shutdown: signal,
     };
     let router = Router::new()
+        .route("/api/v1/recordings", get(archive::list))
+        .route("/api/v1/recordings/unlock", axum::routing::post(archive::unlock))
+        .route("/api/v1/recordings/start", axum::routing::post(archive::start))
+        .route("/api/v1/recordings/stop", axum::routing::post(archive::stop))
+        .route("/api/v1/recordings/{name}", get(archive::media))
         .route("/api/v1/status", get(status))
         .route("/api/v1/snapshot.jpg", get(snapshot))
+        .route("/ws/audio", get(audio::upgrade))
         .route("/ws/video", get(video_ws))
         .route("/ws/control", get(control_ws))
         .fallback_service(ServeDir::new(ui))
@@ -497,5 +527,6 @@ async fn main() -> Result<()> {
         rover.stop().await;
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+    let _writer = archive.writer.lock().await;
     outcome
 }
