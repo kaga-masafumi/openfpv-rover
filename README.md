@@ -35,10 +35,10 @@ raised and follow the [hardware test plan](HARDWARE_TEST_PLAN.md).
 
 ## Hardware
 
-Use a XIAO ESP32S3 Sense with its camera expansion board, a dual H-bridge such
-as an L298N, two DC motors, appropriate supplies, an independent motor-power
-cutoff, a Linux ground station with an AP-capable Wi-Fi adapter, and a browser
-device with a supported gamepad. Confirm your sensor
+The tested rover uses a XIAO ESP32S3 Sense, an L298N and yellow smart-car DC gearmotors.
+Choose your own chassis and motor count, for example 2, 4 or 6 motors grouped by side. A 5 V DC-DC buck converter powers the XIAO on the tested rover. See [parts and power limits](doc/build.md) for compatible drivers and 2S or 3S LiPo selection.
+Provide an independent motor cutoff, a Linux station with an AP-capable Wi-Fi adapter and a gamepad.
+Confirm your sensor
 variant against [Seeed's board documentation](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/).
 Support for each camera revision still requires bench verification.
 

@@ -16,7 +16,7 @@ Recheck the exact release commit and all visible branches, tags, pull requests, 
 
 - [ ] Verify ownership and permission to relicense all original contributions, including early commits under the project identity. Check any additional third-party assets or binaries separately.
 - [ ] Check credential rotation status, all GitHub-visible content and the final candidate diff. Keep personal data and site-specific files out of release artifacts.
-- [ ] Verify actual driver, power and antenna details against the reference BOM. Check local radio and antenna conditions before transmission.
+- [ ] Verify L298N board revision, motor ratings, tested LiPo cell count, 5 V DC-DC converter ratings and antenna details against the reference BOM. Check local radio and antenna conditions before transmission.
 - [ ] Reproduce setup on a fresh station and rover. Complete [wheels-up tests](../HARDWARE_TEST_PLAN.md) including the independent motor cutoff and recovery behavior. Record measured results separately.
 - [ ] Have the owner approve the reviewed commit, GitHub visibility change and v0.1.0 tag.
 
