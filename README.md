@@ -4,7 +4,7 @@
 
 [![Apache License 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**OpenFPV Rover** is an experimental Wi-Fi rover built around a XIAO ESP32S3 Sense and a Linux PC. Drive with one stick while watching the live camera feed in your browser. A dedicated 2.4 GHz access point keeps operation local, even without Internet access.
+**OpenFPV Rover** is a low-cost, open-source experimental FPV rover platform using the XIAO ESP32S3 Sense and a [Rust + React Web ground station](web-groundstation/README.md) on Linux. Drive with a gamepad connected to your browser device while watching live camera video. A dedicated 2.4 GHz access point keeps operation local, even without Internet access. Python tools support diagnostics and measurements; Python is also used for firmware builds (PlatformIO) and the station recording helper (GStreamer).
 
 [![Watch the six-wheel OpenFPV Rover field test on YouTube (English, 40 seconds)](doc/images/field-test-en.jpg)](https://youtu.be/zEXLGNXn83Q)
 
@@ -16,12 +16,31 @@ In this outdoor test, we estimated that the Wi-Fi signal reached **80–100 m**.
 
 [Parts and wiring](doc/build.md) · [First drive](doc/startup.md) · [Settings preview](doc/images/settings.png) · [Changelog](CHANGELOG.md)
 
-- **Drive** — Go forward, reverse, steer and pivot. Arm with START and customize the OSD.
+- **Drive** — Go forward, reverse, steer and pivot. Hold START for 0.6 seconds or select ARM; customize the OSD.
 - **Recordings** — Save WebM on the station with optional onboard audio, then play or download clips.
 - **Settings** — Choose from eight languages, tune throttle and failsafes, and correct video orientation.
 - **Integrations** — Monitor status and snapshots via the [read-only API](web-groundstation/README.md#read-only-api) for external tools and agents.
 
 > With defaults, driving can continue for up to five seconds if only video drops out. Maintain direct sight and keep a physical motor cutoff within reach.
+
+## Estimated build cost (example 2WD rover)
+
+**Budget around ¥9,000–12,000 for the rover itself (including battery), or about ¥10,500–13,500 with a balance charger.** Prices below are Japanese retail listing examples consulted on 2026-12-27 (JPY, excluding shipping); they are not a quote or the actual cost of the six-wheel prototype.
+
+| Part | Example price / source |
+| --- | ---: |
+| XIAO ESP32S3 Sense (camera and microphone) | [¥2,660 — Akizuki](https://akizukidenshi.com/catalog/g/g118079/) |
+| 2WD chassis, 2 gearmotors, 2 wheels and caster | [¥2,680 — High Value Direct](https://store.shopping.yahoo.co.jp/highvalue/stcar-2wd2fl.html) |
+| L298N dual motor-driver module | [¥498 — Robotena](https://store.shopping.yahoo.co.jp/robotena/e0065.html) |
+| 5 V logic buck converter kit | [¥450 — Akizuki](https://akizukidenshi.com/catalog/g/g109981/) |
+| 2S LiPo battery (650 mAh example) | [¥1,168 — RC Matrix](https://rc-matrix.com/SHOP/4-2S-650-35C-XT30-E.html) |
+| Listed parts subtotal | ¥7,456 |
+| Wiring, connectors, diode, fuse, physical motor cutoff, over-discharge protection and motor-rail regulator if needed | ¥1,500–4,500 (planning allowance, not a verified price) |
+| Compatible balance charger, if not already owned (separate) | [¥1,485 — Little Bellanca](https://www.little-bellanca.com/smp/item/20737.html) |
+
+**Ground station (not included):** reuse a suitable Linux PC and browser device if available; a new purchase is additional. Budget separately for an AP-capable USB Wi-Fi adapter (e.g. a [¥1,430 reference market price](https://internet.watch.impress.co.jp/docs/news/2006155.html)) and gamepad (e.g. [¥2,890 retail listing](https://www.ksdenki.com/item?sku=4549550297097)) if needed. These are price references, not verified-compatible peripherals. Verify Linux AP support for the actual adapter and browser Gamepad API support for the controller.
+
+This is an illustrative, untested two-wheel configuration, not a validated shopping cart. Prices, stock and actual costs vary; 4WD/6WD builds may need higher-rated drivers and power supplies. Tools, shipping and optional IMU are excluded. Check the [parts and power limits](doc/build.md) before buying: motor voltage (including fully charged battery voltage), combined stall current, driver cooling, charger cell count, current and connector compatibility, and radio/antenna requirements must be verified. Follow the battery manufacturer's charging and handling instructions.
 
 ## Web ground station
 
@@ -97,7 +116,7 @@ is documented in the [Web ground station guide](web-groundstation/README.md).
 
 ## Python diagnostics and measurements
 
-Install `tools/requirements.txt` in a Python virtual environment for the
+The optional Python desktop clients are retained for diagnostics, bench checks and measurements, rather than normal Web-based operation. Install `tools/requirements.txt` in a Python virtual environment for the
 desktop client, HUD, recording, and measurement tools. The desktop launcher
 also uses `python3-tk` and OpenCV window support. Stop the Web service before
 using a Python receiver on the same UDP ports.
@@ -109,7 +128,7 @@ python tools/fpv_gamepad_client.py --car-host ROVER_IP
 python tools/ground_station_launcher.py
 ```
 
-Wait for live video, center both sticks, focus the FPV window and press **A**
+Wait for live video, center both sticks, focus the FPV window and press the **A key**
 to arm. ESC/Q exits and requests STOP. Loss of recent decoded video stops the
 client's control and clears its arm state. Freshness uses the ground-station
 receive time of the final chunk of the latest decoded frame. The FPV and HUD
