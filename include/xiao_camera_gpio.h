@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 // XIAO ESP32S3 Sense expansion-board wiring, in camera data-bus order.

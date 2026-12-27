@@ -1,6 +1,6 @@
 # 実機検証計画 / Hardware test plan
 
-この公開候補の実機試験は未実施です。ファームウェアと地上局を同じ候補コミットから用意します。
+ベース版の走行成功はオーナーから報告済みです。以下の公開候補の全項目は未検証です。ファームウェアと地上局を同じ候補コミットから用意します。
 試験者、日付、基板・カメラの型式、給電方法、配線、ドライバー、ファームウェア環境、
 地上局OS・コントローラー・無線機器、アンテナ、チャンネル、距離を記録してください。
 シリアル番号、無線パスワード、個人環境のログは公開用記録から除外します。
@@ -50,3 +50,13 @@ RSSI、受信FPS、制御到達性、相対遅延のp50/p95/p99を併記しま�
 鮮度判定には最終チャンクの地上局受信時刻を使う。遅延を伴う映像を別ケースで測り、
 受信時刻基準の途絶検出と実測の表示遅延を分けて記録する。表示負荷をかけた条件では、
 FPVとHUDで表示待ちフレームの滞留を確認する。
+
+## English bench gates
+
+The owner reported a successful drive on the base version. The full release matrix still needs instrumented testing. Record the candidate revision, board and sensor revisions, driver, power path, operating system, radio and controller privately. Check local antenna and radio conditions before transmission.
+
+1. Support the wheels clear of the floor. Isolate motor power. Check common ground, input voltages, enable jumpers, inactive enables through reset and the independent cutoff.
+2. At low PWM on the stand, verify each wheel direction and neutral. Check STOP, Escape, controller removal, tab focus loss and loss of the operator link. Confirm no motion before explicit ARM. Measure electrical zero and mechanical stop separately.
+3. With a cutoff operator present, test stale video, missing drive acknowledgments and a rover reconnect. Compare HOLD, READY and the new stick movement requirement to the [configured limits](web-groundstation/README.md#console). Confirm STOP prevents automatic recovery. Repeat with automatic re-ARM disabled. The firmware's 500 ms watchdog is a configured threshold, not measured stopping time.
+4. Check recording, download, microphone opt-in, reboot and battery-only startup. Stop on any unexpected movement, overheating or brownout. Begin ground tests only after bench acceptance, in a clear area within direct sight.
+5. Use a shared timebase for absolute camera-to-display latency. Log relative delay, delivered frame rate and frame ID gaps separately. Keep raw captures and location or device identifiers private.

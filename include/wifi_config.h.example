@@ -4,6 +4,6 @@
 #define WIFI_PASSWORD "YOUR_PASSWORD_HERE"
 
 // Set the operator PC's IPv4 address to enable motor commands.
-// #define CONTROL_SOURCE_IP "10.42.0.1"
+// #define CONTROL_SOURCE_IP "192.168.50.1"
 // Optional fixed video/telemetry destination (operator PC, not the rover).
-// #define UDP_TARGET_IP "10.42.0.1"
+// #define UDP_TARGET_IP "192.168.50.1"

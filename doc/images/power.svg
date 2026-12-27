@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 370" width="960" height="370" font-family="DejaVu Sans, sans-serif">
+<title>03   /   Power paths     ·     Reference only</title>
+<rect width="960" height="370" rx="16" fill="#0b141e"/>
+<defs><marker id="a" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#4de1c2"/></marker></defs>
+<text x="30" y="39" font-size="20" text-anchor="start" fill="#4de1c2">03   /   Power paths     ·     Reference only</text>
+<rect x="24" y="151" width="164" height="77" rx="9" fill="#162837" stroke="#426076"/>
+<text x="106.0" y="181" font-size="18" text-anchor="middle" fill="#eff8ff">Battery</text>
+<text x="106.0" y="207" font-size="15" text-anchor="middle" fill="#bad2e3">Protected + fused</text>
+<rect x="248" y="71" width="191" height="77" rx="9" fill="#162837" stroke="#426076"/>
+<text x="343.5" y="101" font-size="18" text-anchor="middle" fill="#eff8ff">Motor cutoff</text>
+<text x="343.5" y="127" font-size="15" text-anchor="middle" fill="#bad2e3">Physical switch</text>
+<rect x="514" y="71" width="176" height="77" rx="9" fill="#162837" stroke="#426076"/>
+<text x="602.0" y="101" font-size="18" text-anchor="middle" fill="#eff8ff">Driver VS</text>
+<text x="602.0" y="127" font-size="15" text-anchor="middle" fill="#bad2e3">Rated supply</text>
+<rect x="760" y="71" width="176" height="77" rx="9" fill="#162837" stroke="#426076"/>
+<text x="848.0" y="101" font-size="18" text-anchor="middle" fill="#eff8ff">Motors</text>
+<text x="848.0" y="127" font-size="15" text-anchor="middle" fill="#bad2e3">OUT1–4</text>
+<rect x="248" y="227" width="191" height="77" rx="9" fill="#162837" stroke="#426076"/>
+<text x="343.5" y="257" font-size="18" text-anchor="middle" fill="#eff8ff">DC/DC buck</text>
+<text x="343.5" y="283" font-size="15" text-anchor="middle" fill="#bad2e3">Regulated 5 V</text>
+<rect x="514" y="227" width="176" height="77" rx="9" fill="#162837" stroke="#426076"/>
+<text x="602.0" y="257" font-size="18" text-anchor="middle" fill="#eff8ff">Series diode</text>
+<text x="602.0" y="283" font-size="15" text-anchor="middle" fill="#bad2e3">Anode → cathode</text>
+<rect x="760" y="227" width="176" height="77" rx="9" fill="#162837" stroke="#426076"/>
+<text x="848.0" y="257" font-size="18" text-anchor="middle" fill="#eff8ff">XIAO</text>
+<text x="848.0" y="283" font-size="15" text-anchor="middle" fill="#bad2e3">5V input</text>
+<path d="M188 189H217V109H245" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M217 189V265H245" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M439 109H511" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M690 109H757" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M439 265H511" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M690 265H757" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<text x="594" y="193" font-size="16" text-anchor="middle" fill="#f9ca80">Driver logic supply depends on module and regulator jumper</text>
+<text x="480" y="344" font-size="17" text-anchor="middle" fill="#bad2e3">Common return    •    battery −    /    buck GND    /    driver GND    /    XIAO GND</text>
+</svg>

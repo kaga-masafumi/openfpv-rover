@@ -1,8 +1,8 @@
 # Third-party notices
 
-OpenFPV Rover source is provided under the MIT license for code the project
-has the right to relicense. Earlier grants under Apache-2.0 continue to apply
-to the versions distributed under those grants.
+Original OpenFPV Rover code and documentation are provided under
+[Apache-2.0](LICENSE). See [NOTICE](NOTICE). Prior grants, including MIT,
+remain effective for versions distributed under them.
 
 The source distribution contains no vendored package archives, upstream camera
 web-page assets or prebuilt firmware. Install dependencies through PlatformIO,
@@ -22,7 +22,7 @@ pip, Cargo and npm. Each dependency retains its own license and copyright notice
 | python-dateutil, pytz, tzdata | [python-dateutil, BSD-3-Clause](https://pypi.org/project/python-dateutil/), [pytz, MIT](https://pypi.org/project/pytz/), [tzdata, Apache-2.0 package with IANA data terms](https://pypi.org/project/tzdata/). |
 | Python, Tk, Linux networking utilities | System-installed dependencies. [Python license](https://docs.python.org/3/license.html), [Tcl/Tk license](https://www.tcl-lang.org/software/tcltk/license.html), [NetworkManager license](https://networkmanager.dev/docs/api/latest/). |
 | Axum, axum-server, bytes, Tokio and tower-http | MIT. See the installed crates' license files and `web-groundstation/Cargo.lock` for the resolved versions. |
-| anyhow, rand, Serde and serde_json | MIT or Apache-2.0. See the installed crates' license files. |
+| anyhow, libc, rand, Serde and serde_json | MIT or Apache-2.0. See the installed crates' license files. |
 | rustls and subtle | rustls is Apache-2.0, ISC, or MIT. subtle is BSD-3-Clause. See the installed crates' license files. |
 | React, React DOM and Vite | MIT. See the installed packages' license files and `web-groundstation/ui/package-lock.json` for the resolved versions. |
 | TypeScript and Playwright | Apache-2.0. Playwright's test browsers retain their own licenses. |

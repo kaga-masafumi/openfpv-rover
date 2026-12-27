@@ -2,6 +2,8 @@
 
 A Linux ground station serves a React console over HTTPS on a dedicated Wi-Fi access point. The Rust server exchanges the existing UDP video, telemetry, and control protocol with one rover. The operator's gamepad connects to the browser device. The AP, browser, and rover can work offline.
 
+[First installation](../doc/startup.md) · [初回セットアップ](../doc/startup_ja.md)
+
 ## Build and test
 
 From this directory, with Rust 1.88 or newer, Node.js 22.12 or newer, and npm:
@@ -37,21 +39,21 @@ Operator input expiry (250 ms), the initial zero acknowledgment deadline (400 ms
 
 The station loads `failsafe.json` from `OPENFPV_STATE_DIR`, the systemd state directory, or `$HOME/.local/state/openfpv-groundstation` in that order. Missing files use defaults. Invalid files prevent startup. The status API reports `failsafe`. Send `{"type":"configure","failsafe":{"video_stop_ms":5000,"hold_ack_ms":3000,"auto_rearm":true,"resume_percent":15}}` over the authenticated operator WebSocket. A `configured` reply includes the effective values and a result of `saved`, `invalid`, `busy` or `write_error`. Only a successful atomic replacement changes the active settings.
 
-The video panel remembers **180° 回転** (rotate 180°) and **左右反転** (mirror horizontally) independently per browser. Set `VITE_OPENFPV_ROTATE_VIDEO=1` or `VITE_OPENFPV_MIRROR_VIDEO=1` when running `npm run build` to set either default for new browsers.
+The video panel remembers **Rotate 180°** and **Mirror** independently per browser. Set `VITE_OPENFPV_ROTATE_VIDEO=1` or `VITE_OPENFPV_MIRROR_VIDEO=1` when running `npm run build` to set either default for new browsers.
 
-Toggle **OSD** to show or hide the overlay. Use **設定 → 映像・OSD** to select individual indicators and guides. **初期設定に戻す** restores all nine items. The browser remembers these selections even when the overlay is off. The overlay shows the station's control state, recording indicator, Wi-Fi signal and signed left/right PWM telemetry. Bars show magnitude on a 0–255 scale, with amber for reverse. FRAME is time since the browser last drew a frame, not camera-to-display latency. The center marker is fixed. Recordings exclude the overlay.
+Toggle **OSD** to show or hide the overlay. Use **Settings → Video & OSD** to select individual indicators and guides. **Reset OSD** restores all nine items. The browser remembers these selections even when the overlay is off. The overlay shows the station's control state, recording indicator, Wi-Fi signal and signed left/right PWM telemetry. Bars show magnitude on a 0–255 scale, with amber for reverse. FRAME is time since the browser last drew a frame, not camera-to-display latency. The center marker is fixed. Recordings exclude the overlay.
 
 ### Station recording
 
 The Linux service writes WebM clips to its private persistent state directory in `/var/lib/openfpv-groundstation`. Install Python 3 with PyGObject, GStreamer 1.0 introspection, and the base, good and bad plugin sets. Place `deploy/record.py` beside the server executable. The service unit sets `OPENFPV_RECORDINGS` to the writable directory. Keep this directory outside the web root.
 
-With operator access and live video, select **録画開始** and then **録画停止**. Wait for **基地局に保存しました**. The station records up to 20 fps with the orientation selected at start, without OSD. Optional microphone audio is encoded as Opus. Loss of the operator session or five seconds without new video finalizes the clip. Leave the station powered until saving finishes. An abrupt power cut can leave an incomplete .part file. Recording stops below 2 GiB free and never deletes older clips.
+With operator access and live video, select **Record** and then **Stop recording**. Wait for **Saved to station**. The station records up to 20 fps with the orientation selected at start, without OSD. Optional microphone audio is encoded as Opus. Loss of the operator session or five seconds without new video finalizes the clip. Leave the station powered until saving finishes. An abrupt power cut can leave an incomplete .part file. Recording stops below 2 GiB free and never deletes older clips.
 
-Use **録画 → 基地局の録画** to play or download clips. Other devices can enter the operator passphrase in the library for 30 minutes of read access without taking control. Playback in the console requires disarmed state. Recordings contain private data. Keep them out of Git.
+Use **Recordings → Station recordings** to play or download clips. Other devices can enter the operator passphrase in the library for 30 minutes of read access without taking control. Playback in the console requires disarmed state. Recordings contain private data. Keep them out of Git.
 
 ### Browser-only fallback when OPENFPV_RECORDINGS is unset
 
-In desktop Chromium, select **録画開始** (start recording) while the feed is live. Select **録画停止** (stop recording), then **録画を保存（WebM）** (save recording). The file contains the video with the on-screen orientation and is saved on the browser device. Save the clip before closing or reloading the page. A new completed recording replaces the previous download link.
+In desktop Chromium, select **Record** while the feed is live. Select **Stop recording**, then **Save recording (WebM)**. The file contains the video with the on-screen orientation and is saved on the browser device. Save the clip before closing or reloading the page. A new completed recording replaces the previous download link.
 
 Recording samples the latest displayed frame at up to 20 fps. The live view continues at the incoming frame rate. If control is interrupted, the recording can continue, with silence while the operator audio connection is unavailable.
 
@@ -63,7 +65,7 @@ The kiosk reconnects after an unexpected control disconnect and requires manual 
 
 ### Optional rover audio
 
-After taking operator access, check **車体マイク** before starting a recording. ARM is not required. The option starts off and resets on logout. It uses only the XIAO ESP32S3 Sense onboard PDM microphone (DATA 41, CLK 42). No browser microphone or speaker output is used. The resulting WebM includes Opus audio. Check for **車体マイク録音中** during capture. Missing audio leaves silence while video continues. For browser-only recording, save the clip before reloading.
+After taking operator access, check **Rover microphone** before starting a recording. ARM is not required. The option starts off and resets on logout. It uses only the XIAO ESP32S3 Sense onboard PDM microphone (DATA 41, CLK 42). No browser microphone or speaker output is used. The resulting WebM includes Opus audio. Check for **Recording rover audio** during capture. Missing audio leaves silence while video continues. For browser-only recording, save the clip before reloading.
 
 Update both firmware and station, configure CONTROL_SOURCE_IP to match the station's video address and allow UDP 5001 from the rover. Audio uses a separate connection tied to the current operator. Use an isolated AP because the rover UDP link is unencrypted. The buffer adds delay and synchronization with video is approximate.
 
@@ -96,7 +98,7 @@ sudo systemctl restart openfpv-groundstation
 
 Read the generated operator passphrase locally from `/etc/openfpv-groundstation/operator-passphrase`. In a desktop Chromium browser, connect a standard-mapped gamepad and press a gamepad button so it becomes visible to the page. Acquire the operator connection, center the left stick, and select **ARM**. Push that stick vertically for forward or reverse, diagonally for an arc, or horizontally to turn in place. Select **STOP** or press Escape to request a stop. Run the [hardware test plan](../HARDWARE_TEST_PLAN.md) before ground driving.
 
-While disarmed, choose **ARM ボタン** to bind a standard gamepad button (labels follow the F310/Xbox layout). The default is **START**. Select **割り当てなし** to disable gamepad arming. The browser remembers this setting. With a fresh video feed, operator access, window focus and the left stick centered, release the button and then hold it for 0.6 seconds. Release the button and press it again to cancel ARM immediately, including during recovery.
+While disarmed, choose **ARM button** to bind a standard gamepad button (labels follow the F310/Xbox layout). The default is **START**. Select **Unassigned** to disable gamepad arming. The browser remembers this setting. With a fresh video feed, operator access, window focus and the left stick centered, release the button and then hold it for 0.6 seconds. Release the button and press it again to cancel ARM immediately, including during recovery.
 
 The following timing and recovery behavior assumes the default settings. **Video loss can leave driving enabled for up to five seconds.** Maintain direct sight of the rover and keep a motor power cutoff available. After 500 ms without a fresh displayed frame, VIDEO LOST shows the remaining time. If drive confirmations and browser inputs continue, the latest stick commands still apply until five seconds from station receipt of the last displayed frame. This grace period does not apply to initial ARM, snapshots or recording.
 
@@ -117,7 +119,7 @@ The AP's viewers can use these HTTPS endpoints. Verify the server with the stati
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/v1/status` | `connected` reflects a recent control-port PONG. `control_available` indicates a configured rover. `control` is `idle`, `arming`, `armed`, or `stopping`. `rssi_dbm` is the last reported signal strength. `pwm` is the last reported motor command. Companion `*_age_ms` fields measure elapsed time at the station. Telemetry values and ages are null until received. `max_pwm` is the station cap and `drive_profile` gives the station defaults. |
+| `GET /api/v1/status` | `connected` reflects a recent control-port PONG. `control_available` indicates a configured rover. `control` is `idle`, `arming`, `armed`, `hold`, `reconnecting`, `ready` or `stopping`. `rssi_dbm` is the last reported signal strength. `pwm` is the last reported motor command. Companion `*_age_ms` fields measure elapsed time at the station. Telemetry values and ages are null until received. `max_pwm` is the station cap and `drive_profile` gives the station defaults. |
 | `GET /api/v1/snapshot.jpg` | Latest assembled JPEG with `Content-Type: image/jpeg`. Returns `503` when there is no frame under 500 ms old. |
 
 Keep host addresses, SSIDs, actual interface identifiers, credentials, keys, certificates, and field-test artifacts in host-local files. Use placeholders in issues, documentation, and deployment examples.

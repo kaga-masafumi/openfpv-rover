@@ -103,3 +103,13 @@ tools/hotspot_defaults.env
 .env
 fpv_rover_ai_agent/.env
 .piohome/
+
+# Local station credentials, recordings and private captures
+station.env
+operator-passphrase
+*.key
+*.pem
+*.p12
+*.pfx
+*.webm
+*.webm.part

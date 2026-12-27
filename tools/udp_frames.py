@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Bounded reassembly of the rover's little-endian UDP JPEG protocol."""
 
 from dataclasses import dataclass, field

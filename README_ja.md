@@ -2,12 +2,22 @@
 
 [English](README.md) · [安全とセキュリティ](SECURITY.md) · [UDP制御・映像仕様](doc/udp_stream_spec.md)
 
-![License MIT](https://img.shields.io/badge/license-MIT-blue)
+[![Apache License 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-OpenFPV Rover は Seeed Studio XIAO ESP32S3 Sense を使う実験用の
-2.4 GHz Wi-Fi 地上ローバーです。v0.1.0 公開候補には、UDP MJPEG、ゲームパッドによる
-左右モーターのPWM制御、IMU・通信状態のテレメトリ、録画、相対遅延計測が含まれます。
-この候補での通信距離、受信FPS、絶対表示遅延は未測定です。
+**OpenFPV Rover** は、XIAO ESP32S3 Sense と Linux PC で作る実験用の小型FPVローバーです。専用の2.4 GHz Wi-Fiを使い、ブラウザで映像を見ながら左スティック1本で走行します。走行中にインターネット接続は不要です。
+
+[部品表・配線図](doc/build_ja.md) · [導入から初走行まで](doc/startup_ja.md) · [設定画面](doc/images/settings.png) · [変更履歴](CHANGELOG.md)
+
+![操縦画面と合成テスト映像](doc/images/drive.png)
+
+*Web操縦画面の表示例。映像と通信値は模擬データです。*
+
+- **操縦** — 前後進・カーブ・その場旋回、STARTでARM、選択式のOSD
+- **録画** — 基地局へのWebM保存、車体マイク、再生・ダウンロード
+- **設定** — 8言語、スロットルカーブ、映像反転、フェイルセーフ
+- **連携** — [読み取り専用API](web-groundstation/README.md#read-only-api)で状態と最新画像を取得。外部ツールやエージェントの観察用途に使えます。
+
+> 初期設定では映像だけが途絶えても最大5秒間は走行が続く場合があります。目視できる範囲で、物理的にモーター電源を切れる状態で試験してください。通信距離、実効FPS、絶対表示遅延は未測定です。
 
 ## Web 基地局
 
@@ -46,7 +56,7 @@ XIAO ESP32S3 Senseとカメラ拡張基板、L298N等のデュアルHブリッ�
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install --no-cache-dir platformio==6.1.18
-cp include/wifi_config.h.example include/wifi_config.h
+cp -n include/wifi_config.h.example include/wifi_config.h
 pio run -e seeed_xiao_esp32s3_prod
 ```
 
@@ -128,6 +138,4 @@ g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/protocol_test.cpp -o /tmp/r
 ROVER_PROTOCOL_TEST=/tmp/rover-protocol-test python -m unittest discover -s tests -v
 ```
 
-自作コードには [MIT License](LICENSE) が適用されます。
-Apache-2.0で許諾された旧版には、従来の許諾が引き続き適用されます。
-依存関係のライセンスと帰属表示は [第三者ライセンス一覧](THIRD_PARTY_NOTICES.md) を参照してください。
+自作コードと資料は [Apache License 2.0](LICENSE) で提供します。再配布時はライセンスを同梱し、変更したファイルには変更を明記し、適用される帰属表示と [NOTICE](NOTICE) の内容を保持してください。MIT等で提供した過去の版には当時の許諾が引き続き適用されます。[第三者ライセンス一覧](THIRD_PARTY_NOTICES.md)も参照してください。

@@ -2,13 +2,22 @@
 
 [日本語](README_ja.md) · [Safety and security](SECURITY.md) · [UDP control and video protocol](doc/udp_stream_spec.md)
 
-![License MIT](https://img.shields.io/badge/license-MIT-blue)
+[![Apache License 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-OpenFPV Rover is an experimental 2.4 GHz Wi-Fi ground rover built around the
-Seeed Studio XIAO ESP32S3 Sense. The v0.1.0 source candidate includes MJPEG over
-UDP, gamepad and differential PWM control, IMU and link telemetry, recording,
-and relative latency analysis. Range, delivered frame rate and absolute display
-latency remain unmeasured for this candidate.
+**OpenFPV Rover** is an experimental Wi-Fi rover built around a XIAO ESP32S3 Sense and a Linux PC. Drive with one stick while watching the live camera feed in your browser. A dedicated 2.4 GHz access point keeps operation local, even without Internet access.
+
+[Parts and wiring](doc/build.md) · [First drive](doc/startup.md) · [Settings preview](doc/images/settings.png) · [Changelog](CHANGELOG.md)
+
+![Drive console with synthetic test feed](doc/images/drive.png)
+
+*Web console preview with simulated video and telemetry.*
+
+- **Drive** — Go forward, reverse, steer and pivot. Arm with START and customize the OSD.
+- **Recordings** — Save WebM on the station with optional onboard audio, then play or download clips.
+- **Settings** — Choose from eight languages, tune throttle and failsafes, and correct video orientation.
+- **Integrations** — Monitor status and snapshots via the [read-only API](web-groundstation/README.md#read-only-api) for external tools and agents.
+
+> With defaults, driving can continue for up to five seconds if only video drops out. Maintain direct sight and keep a physical motor cutoff within reach. Range, delivered FPS and absolute display latency remain unmeasured.
 
 ## Web ground station
 
@@ -52,7 +61,7 @@ Use Python 3.12 on Linux with `python3-venv` for the verified firmware build.
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install --no-cache-dir platformio==6.1.18
-cp include/wifi_config.h.example include/wifi_config.h
+cp -n include/wifi_config.h.example include/wifi_config.h
 pio run -e seeed_xiao_esp32s3_prod
 ```
 
@@ -143,7 +152,4 @@ g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/protocol_test.cpp -o /tmp/r
 ROVER_PROTOCOL_TEST=/tmp/rover-protocol-test python -m unittest discover -s tests -v
 ```
 
-The project's original source is available under the [MIT License](LICENSE).
-Earlier grants under Apache-2.0 remain effective for the versions distributed
-under them. See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency
-licenses and attribution.
+Original project code and documentation use [Apache License 2.0](LICENSE). When redistributing, include the license, mark modified files and retain applicable attribution and [NOTICE](NOTICE) information. Earlier grants, including MIT, still apply to the versions distributed under them. See [third-party notices](THIRD_PARTY_NOTICES.md).
