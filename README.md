@@ -6,20 +6,28 @@
 
 **OpenFPV Rover** is an experimental Wi-Fi rover built around a XIAO ESP32S3 Sense and a Linux PC. Drive with one stick while watching the live camera feed in your browser. A dedicated 2.4 GHz access point keeps operation local, even without Internet access.
 
+[![Watch the six-wheel OpenFPV Rover field test on YouTube (English, 40 seconds)](doc/images/field-test-en.jpg)](https://youtu.be/zEXLGNXn83Q)
+
+[▶ Watch in English on YouTube (40 seconds)](https://youtu.be/zEXLGNXn83Q) · [日本語版を見る](https://youtu.be/6pDxbv_slT0)
+
+In this outdoor test, we estimated that the Wi-Fi signal reached **80–100 m**. This estimate does not establish a reliable range for control or video. Delivered frame rate and camera-to-display latency remain unmeasured.
+
+*The rover, operator, laptop and onboard footage were filmed separately. The tracking box and stick diagram were added in editing.*
+
 [Parts and wiring](doc/build.md) · [First drive](doc/startup.md) · [Settings preview](doc/images/settings.png) · [Changelog](CHANGELOG.md)
-
-![Drive console with synthetic test feed](doc/images/drive.png)
-
-*Web console preview with simulated video and telemetry.*
 
 - **Drive** — Go forward, reverse, steer and pivot. Arm with START and customize the OSD.
 - **Recordings** — Save WebM on the station with optional onboard audio, then play or download clips.
 - **Settings** — Choose from eight languages, tune throttle and failsafes, and correct video orientation.
 - **Integrations** — Monitor status and snapshots via the [read-only API](web-groundstation/README.md#read-only-api) for external tools and agents.
 
-> With defaults, driving can continue for up to five seconds if only video drops out. Maintain direct sight and keep a physical motor cutoff within reach. Range, delivered FPS and absolute display latency remain unmeasured.
+> With defaults, driving can continue for up to five seconds if only video drops out. Maintain direct sight and keep a physical motor cutoff within reach.
 
 ## Web ground station
+
+![Drive console with synthetic test feed](doc/images/drive.png)
+
+*Web console preview with simulated video and telemetry.*
 
 Use the [Rust + React Web ground station](web-groundstation/README.md) for
 normal rover operation. Install it on a Linux host with a dedicated Wi-Fi AP,
@@ -35,7 +43,7 @@ raised and follow the [hardware test plan](HARDWARE_TEST_PLAN.md).
 
 ## Hardware
 
-The tested rover uses a XIAO ESP32S3 Sense, an L298N and yellow smart-car DC gearmotors.
+The six-wheel prototype in the video uses a XIAO ESP32S3 Sense, an L298N driver and six yellow TT gearmotors, three per side.
 Choose your own chassis and motor count, for example 2, 4 or 6 motors grouped by side. A 5 V DC-DC buck converter powers the XIAO on the tested rover. See [parts and power limits](doc/build.md) for compatible drivers and 2S or 3S LiPo selection.
 Provide an independent motor cutoff, a Linux station with an AP-capable Wi-Fi adapter and a gamepad.
 Confirm your sensor

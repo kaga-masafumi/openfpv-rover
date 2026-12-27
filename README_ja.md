@@ -6,20 +6,28 @@
 
 **OpenFPV Rover** は、XIAO ESP32S3 Sense と Linux PC で作る実験用の小型FPVローバーです。専用の2.4 GHz Wi-Fiを使い、ブラウザで映像を見ながら左スティック1本で走行します。走行中にインターネット接続は不要です。
 
+[![6輪のOpenFPV Roverの屋外走行をYouTubeで見る（日本語・40秒）](doc/images/field-test-ja.jpg)](https://youtu.be/6pDxbv_slT0)
+
+[▶ 日本語版を見る（YouTube・40秒）](https://youtu.be/6pDxbv_slT0) · [Watch in English](https://youtu.be/zEXLGNXn83Q)
+
+動画の屋外試験では、Wi-Fiの電波が届いた距離は概算で**約80〜100 m**でした。操縦と映像伝送が安定する距離を示す値ではありません。実効FPSとカメラから画面表示までの遅延は未測定です。
+
+*走行中の車体、手元、PC画面、車載映像は別撮りで、車体を囲む枠とスティック図は編集時に加えています。*
+
 [部品表・配線図](doc/build_ja.md) · [導入から初走行まで](doc/startup_ja.md) · [設定画面](doc/images/settings.png) · [変更履歴](CHANGELOG.md)
-
-![操縦画面と合成テスト映像](doc/images/drive.png)
-
-*Web操縦画面の表示例。映像と通信値は模擬データです。*
 
 - **操縦** — 前後進・カーブ・その場旋回、STARTでARM、選択式のOSD
 - **録画** — 基地局へのWebM保存、車体マイク、再生・ダウンロード
 - **設定** — 8言語、スロットルカーブ、映像反転、フェイルセーフ
 - **連携** — [読み取り専用API](web-groundstation/README.md#read-only-api)で状態と最新画像を取得。外部ツールやエージェントの観察用途に使えます。
 
-> 初期設定では映像だけが途絶えても最大5秒間は走行が続く場合があります。目視できる範囲で、物理的にモーター電源を切れる状態で試験してください。通信距離、実効FPS、絶対表示遅延は未測定です。
+> 初期設定では映像だけが途絶えても最大5秒間は走行が続く場合があります。目視できる範囲で、物理的にモーター電源を切れる状態で試験してください。
 
 ## Web 基地局
+
+![操縦画面と合成テスト映像](doc/images/drive.png)
+
+*Web操縦画面の表示例。映像と通信値は模擬データです。*
 
 ローバーの通常操縦には [Rust + React の Web 基地局](web-groundstation/README.md)を使います。
 Linux 基地局に専用 Wi-Fi AP を用意し、ローバーと操作端末を同じ AP に接続して、
@@ -31,7 +39,7 @@ Linux 基地局に専用 Wi-Fi AP を用意し、ローバーと操作端末を�
 
 ## ハードウェア
 
-試運転車はXIAO ESP32S3 Sense、L298N、黄色いスマートカー用ギヤードモーターを使用しています。
+動画の6輪試作機は XIAO ESP32S3 Sense と L298N を使い、黄色いTTギヤードモーターを左右3個ずつ搭載しています。
 実機では5V降圧型DC-DCコンバーターでXIAOに給電しています。シャーシとモーター数は自由で、例えば2個・4個・6個を左右に分けて制御できます。互換ドライバーへの変更や2S・3S LiPoの選定は[部品表と電源条件](doc/build_ja.md)を確認してください。
 独立したモーター電源遮断手段、AP対応Wi-Fiアダプター付きLinux基地局、ゲームパッドを用意します。
 カメラの型式は [Seeedの製品資料](https://wiki.seeedstudio.com/ja/xiao_esp32s3_getting_started/) と照合します。
