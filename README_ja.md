@@ -4,7 +4,7 @@
 
 [![Apache License 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**OpenFPV Rover** は、XIAO ESP32S3 Sense と Linux PC で作る実験用の小型FPVローバーです。専用の2.4 GHz Wi-Fiを使い、ブラウザで映像を見ながら左スティック1本で走行します。走行中にインターネット接続は不要です。
+**OpenFPV Rover** は、XIAO ESP32S3 Sense と Linux上の [Rust + React Web 基地局](web-groundstation/README.md) を使った、低コストでオープンソースの実験用FPVローバープラットフォームです。ブラウザでライブ映像を見ながら、操作端末に接続したゲームパッドで走行します。専用の2.4 GHz Wi-Fiを使うため、走行中はインターネット接続不要です。Pythonは診断・計測ツールのほか、ファームウェアのビルド（PlatformIO）と基地局の録画補助（GStreamer）にも使用します。
 
 [![6輪のOpenFPV Roverの屋外走行をYouTubeで見る（日本語・40秒）](doc/images/field-test-ja.jpg)](https://youtu.be/6pDxbv_slT0)
 
@@ -16,12 +16,31 @@
 
 [部品表・配線図](doc/build_ja.md) · [導入から初走行まで](doc/startup_ja.md) · [設定画面](doc/images/settings.png) · [変更履歴](CHANGELOG.md)
 
-- **操縦** — 前後進・カーブ・その場旋回、STARTでARM、選択式のOSD
+- **操縦** — 前後進・カーブ・その場旋回、STARTを0.6秒長押しまたはARMボタンで操縦許可、選択式のOSD
 - **録画** — 基地局へのWebM保存、車体マイク、再生・ダウンロード
 - **設定** — 8言語、スロットルカーブ、映像反転、フェイルセーフ
 - **連携** — [読み取り専用API](web-groundstation/README.md#read-only-api)で状態と最新画像を取得。外部ツールやエージェントの観察用途に使えます。
 
 > 初期設定では映像だけが途絶えても最大5秒間は走行が続く場合があります。目視できる範囲で、物理的にモーター電源を切れる状態で試験してください。
+
+## 概算製作費（2輪駆動の構成例）
+
+**車体（バッテリー込み）は約9,000〜12,000円、バランス充電器を新たに用意する場合は約10,500〜13,500円が予算の目安です。** 2026年12月27日に参照した国内販売価格（送料別）を使った概算で、動画の6輪試作機の実費ではありません。
+
+| 部品 | 参考価格・出典 |
+| --- | ---: |
+| XIAO ESP32S3 Sense（カメラ・マイク付き） | [2,660円 — 秋月電子](https://akizukidenshi.com/catalog/g/g118079/) |
+| 2輪シャーシ・ギヤードモーター2個・車輪2個・補助輪 | [2,680円 — ハイバリューダイレクト](https://store.shopping.yahoo.co.jp/highvalue/stcar-2wd2fl.html) |
+| L298N 2chモータードライバーモジュール | [498円 — ロボテナ](https://store.shopping.yahoo.co.jp/robotena/e0065.html) |
+| 5V制御系降圧DC-DCコンバーターキット | [450円 — 秋月電子](https://akizukidenshi.com/catalog/g/g109981/) |
+| 2S LiPoバッテリー（650mAhの例） | [1,168円 — RCマトリクス](https://rc-matrix.com/SHOP/4-2S-650-35C-XT30-E.html) |
+| 価格確認済み部品の小計 | 7,456円 |
+| 配線・コネクター・ダイオード・ヒューズ・物理遮断スイッチ・過放電対策・必要に応じた動力用降圧器 | 1,500〜4,500円（予算枠、実売価格未確認） |
+| 適合するバランス充電器（別途・未所有の場合） | [1,485円 — リトルベランカ](https://www.little-bellanca.com/smp/item/20737.html) |
+
+**基地局費用（上記に含みません）：** 適合するLinux PCとブラウザ操作端末を流用できれば追加購入不要です。買い替え費用のほか、AP対応USB Wi-Fiアダプター（[市場想定価格1,430円の例](https://internet.watch.impress.co.jp/docs/news/2006155.html)）とゲームパッド（[販売価格2,890円の例](https://www.ksdenki.com/item?sku=4549550297097)）は必要に応じて別途見積もります。掲載価格は参考で、機器の動作確認済みを意味しません。実機のLinux APモードとブラウザのGamepad API対応を確認してください。
+
+この2輪構成は未検証の予算例であり、動作確認済みの購入リストではありません。価格・在庫・実費は変動し、4輪・6輪ではより高定格のドライバーや電源が必要になる場合があります。工具・送料・任意のIMUは含みません。購入前に[部品表と電源条件](doc/build_ja.md)を参照し、満充電時を含むモーター電圧、合計拘束電流、放熱、充電器のセル数・充電電流・コネクターの適合性、無線・アンテナ条件を確認してください。電池メーカーの充電・取扱手順に従ってください。
 
 ## Web 基地局
 
@@ -81,7 +100,7 @@ pio run -e seeed_xiao_esp32s3_prod
 
 ## ネットワークと操縦プロトコル
 
-信頼できる専用Wi-Fiを使います。ローバーはUDP 8888でコマンドを受け、UDP 5000で映像、
+信頼できる専用Wi-Fiを使い、すべてのポートを非公開にします。ローバーはUDP 8888でコマンドを受け、UDP 5000で映像、
 8890でテレメトリを送ります。送信元IPで操縦コマンドを制限します。
 物理安全と認証の制約は [SECURITY.md](SECURITY.md) を確認してください。
 Web 基地局は `OPENFPV_ROVER_IP` で接続するローバーを指定します。状態・最新画像の HTTPS API は
@@ -89,6 +108,7 @@ Web 基地局は `OPENFPV_ROVER_IP` で接続するローバーを指定しま�
 
 ## Python 診断・計測ツール
 
+Pythonのデスクトップクライアントは通常のWeb操縦ではなく、診断・ベンチ試験・計測用のオプションとして維持しています。
 デスクトップクライアント、HUD、録画、計測には、Pythonの仮想環境に `tools/requirements.txt` を
 インストールします。GUIランチャーには `python3-tk` とOpenCVのウィンドウ表示用ライブラリも必要です。
 同じUDPポートを使う受信ツールを起動する前に、Webサービスを停止します。
