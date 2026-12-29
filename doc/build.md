@@ -19,7 +19,7 @@ The station runs the access point and stores recordings. Its browser can run on 
 | 1 each | 2S or 3S LiPo, matching balance charger, fuse, motor cutoff | Provide over-discharge protection. Check the voltage limits below and size wiring and switches for the combined stall current of all motors. |
 | 1 each | 5 V DC-DC buck converter, series diode | Allow for battery voltage range, diode drop and peak radio/camera demand. Verify voltage under load. |
 | 1 set | Wiring and tools | Rated connectors and motor leads, signal wires, insulation, multimeter, wheel stand, USB-C data cable. |
-| 0–1 | MPU6500 | Optional I²C module with 3.3 V-compatible supply and pull-ups. Leave out for the first drive. |
+| 0–1 | [HGLRC M100 Pro](navigation_ja.md) | B101 + QMC5883L, 5 V supply, verify 3.3 V logic and pull-ups. |
 | 1 each | Linux PC, dedicated USB Wi-Fi adapter | NetworkManager, systemd, 2.4 GHz AP mode, separate management connection. Keep more than 2 GiB free for recording. |
 | 1 | Standard gamepad | Browser Gamepad API, left stick and START. Test in desktop Chromium. |
 
@@ -39,7 +39,8 @@ Mount the motors symmetrically. Secure the battery low, protect the camera ribbo
 |---|---|---|---|
 | Left, OUT1/2 | ENA / IN1 / IN2 | D4 / D0 / D1 | 5 / 1 / 2 |
 | Right, OUT3/4 | ENB / IN3 / IN4 | D5 / D2 / D3 | 6 / 3 / 4 |
-| Optional IMU | SDA / SCL | D9 / D10 | 8 / 9 |
+| M100 Pro | RX / TX | D6 / D7 | 43 / 44 |
+| QMC5883L | SDA / SCL | D8 / D9 | 7 / 8 |
 
 D4/D5 already carry PWM. Use the firmware's custom I²C pins above. Remove the ENA/ENB jumpers before wiring PWM. Ensure both enables stay low through boot and reset, adding external pull-downs as needed. Check the module schematic for the separate logic-supply jumper. Never feed a 5 V output into a GPIO.
 

@@ -1,3 +1,4 @@
+use crate::navigation::calibration;
 use crate::settings::Failsafe;
 use std::time::Duration;
 
@@ -47,7 +48,14 @@ enum Client {
     Login {
         passphrase: String,
     },
+    Compass {
+        request: calibration::Action,
+    },
+    SetHome,
+    Preview,
     Input {
+        #[serde(default)]
+        rth_hold: bool,
         tick: u64,
         frame: u64,
         throttle: f32,
@@ -174,6 +182,8 @@ fn ramp_pwm(previous: i16, target: i16, rise: i16) -> i16 {
 
 #[derive(Default)]
 struct Operator {
+    calibration: calibration::Session,
+    rth: crate::navigation::rth::Planner,
     settings: Failsafe,
     gate: Gate,
     // Keep a bounded window so replies can arrive between successive ticks.
@@ -235,6 +245,37 @@ impl VideoHold {
 }
 
 impl Operator {
+    async fn calibrate(&mut self, app: &App, request: calibration::Action) {
+        if self.active() || self.stop.is_some() || self.rth.preview() || self.rth.collecting() {
+            self.calibration.notice = Some("busy");
+            return;
+        }
+        self.ticks.clear();
+        let now = Instant::now();
+        let (book, ob) = {
+            let h = app.rover.navigation.lock().unwrap();
+            (h.book, h.observation(now))
+        };
+        match self.calibration.request(request, book, &ob, now) {
+            Err(error) => self.calibration.notice = Some(error),
+            Ok(None) => {}
+            Ok(Some(next)) => {
+                let store = app.settings.clone();
+                if matches!(
+                    tokio::task::spawn_blocking(move || next.persist(&store.directory)).await,
+                    Ok(Ok(()))
+                ) {
+                    app.rover.navigation.lock().unwrap().apply(next);
+                    self.rth = crate::navigation::rth::Planner::configured(next.active);
+                    self.calibration.cancel();
+                    self.calibration.notice = Some("saved");
+                } else {
+                    self.calibration.notice = Some("write")
+                }
+            }
+        }
+    }
+
     fn active(&self) -> bool {
         self.retry.is_some() || !matches!(self.gate, Gate::Idle)
     }
@@ -264,7 +305,7 @@ impl Operator {
     // Cancel the old lease before a fresh challenge. Only link failures
     // preserve intent. Explicit STOP and operator loss always discard it.
     async fn reconnect(&mut self, rover: &Rover, reason: &'static str) {
-        if !self.settings.auto_rearm {
+        if self.rth.live() || !self.settings.auto_rearm {
             self.stop(rover, reason).await;
             return;
         }
@@ -281,6 +322,7 @@ impl Operator {
     }
 
     fn begin_hold(&mut self, now: Instant) {
+        self.rth.cancel();
         if let Gate::Armed { sequence, .. } = self.gate {
             self.hold.get_or_insert(VideoHold {
                 settings: self.settings,
@@ -321,7 +363,15 @@ impl Operator {
         while self.sent.len() > 32 {
             self.sent.pop_front();
         }
-        let target = target_pwm(axes.0, axes.1, *profile, limit);
+        let profile = if self.rth.live() {
+            DriveProfile {
+                start_pwm: profile.start_pwm.min(limit),
+                curve: 1.0,
+            }
+        } else {
+            *profile
+        };
+        let target = target_pwm(axes.0, axes.1, profile, limit);
         let rise = (now.duration_since(*updated).min(TICK * 2).as_secs_f32() * PWM_RISE_PER_SECOND)
             .round() as i16;
         let (left, right) = (
@@ -375,6 +425,8 @@ impl Operator {
             self.stop_reason = Some(reason);
             eprintln!("Control STOP: {reason}");
         }
+        self.rth.cancel();
+        self.calibration.cancel();
         self.retry = None;
         self.sent.clear();
         self.last_ack = None;
@@ -446,6 +498,9 @@ pub async fn serve(mut socket: WebSocket, app: App) {
     let audio_key = format!("{:032x}", rand::random::<u128>());
     app.audio_key.send_replace(Some(audio_key.clone()));
     let mut operator = Operator {
+        rth: crate::navigation::rth::Planner::configured(
+            app.rover.navigation.lock().unwrap().book.active,
+        ),
         settings: *app.settings.current.lock().unwrap(),
         ..Operator::default()
     };
@@ -470,6 +525,10 @@ pub async fn serve(mut socket: WebSocket, app: App) {
             _ = tokio::time::sleep_until(deadline.unwrap_or(now)), if deadline.is_some() => {
                 let now = Instant::now();
                 if operator.input_expired(now) {continue}
+                if operator.rth.live() {
+                    operator.stop(&app.rover,"RTH STOP").await;
+                    continue;
+                }
                 operator.begin_hold(now);
                 let zero = operator.drive(now, (0., 0.), app.max_pwm);
                 if zero == "STOP" || app.rover.send(&zero).await.is_err() {
@@ -488,10 +547,26 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                 let now = Instant::now();
                 operator.ticks.retain(|(_, issued)| now.duration_since(*issued) < INPUT_AGE);
                 operator.ticks.push_back((tick, now));
+                let live = operator.rth.live();
+                let result = operator.rth.poll(&app.rover.navigation.lock().unwrap(),now);
+                if live && result.is_err() {operator.stop(&app.rover,"RTH STOP").await;}
                 let mut info = json!({
                     "type":"tick", "tick":tick, "state":operator.state(), "video_hold":operator.hold.is_some(),
                     "video_remaining_ms":operator.video_remaining(now), "stop_reason":operator.stop_reason, "stop_ack":app.rover.stop_ack.borrow().map(age_ms)
                 });
+                if operator.calibration.busy() || tick % 3 == 1 {
+                    let (book,ob)={
+                        let h=app.rover.navigation.lock().unwrap();
+                        (h.book,h.observation(now))
+                    };
+                    let was_busy=operator.calibration.busy();
+                    operator.calibration.poll(&ob,now);
+                    if was_busy && !operator.calibration.busy(){operator.ticks.clear();}
+                    if tick % 3 == 1 {info["compass"]=operator.calibration.status(book,&ob,now);}
+                }
+                if tick % 3 == 1 || result.is_err() {
+                    info["rth"]=operator.rth.status(now);
+                }
                 if tick == 1 {
                     info["audio_key"] = json!(audio_key);
                     if let Some(key) = &field_key { info["field_key"] = json!(key); }
@@ -501,6 +576,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
             message = socket.recv() => {
                 match command(message) {
                     Err(()) => break,
+                    Ok(Some(Client::Compass{request})) => operator.calibrate(&app,request).await,
                     Ok(Some(Client::Configure { failsafe })) => {
                         let result = if operator.active() || operator.stop.is_some() {
                             "busy"
@@ -514,8 +590,13 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         } else { "invalid" };
                         if send(&mut socket,json!({"type":"configured","result":result,"failsafe":operator.settings})).await.is_err(){break}
                     }
+                    Ok(Some(Client::SetHome)) if !operator.calibration.busy() && !operator.active() && operator.stop.is_none() && !operator.rth.preview() => operator.rth.set_home(),
+                    Ok(Some(Client::Preview)) if !operator.calibration.busy() && !operator.active() && operator.stop.is_none() && !operator.rth.preview() => {
+                        let history=app.rover.navigation.lock().unwrap();
+                        if operator.rth.poll(&history,Instant::now()).is_ok() {let _=operator.rth.start(false);}
+                    }
                     Ok(Some(Client::Stop)) => operator.stop(&app.rover, "ブラウザから停止要求").await,
-                    Ok(Some(Client::Input { tick, frame, throttle, steer, arm, profile })) => {
+                    Ok(Some(Client::Input { rth_hold, tick, frame, throttle, steer, arm, profile })) => {
                         if operator.stop.is_some() && operator.retry.is_none() { continue; }
                         if !(-1.0..=1.0).contains(&throttle) || !(-1.0..=1.0).contains(&steer) {
                             operator.stop(&app.rover, "操作入力が範囲外").await;
@@ -552,6 +633,10 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         if age >= operator.settings.video_stop() || previous.is_some_and(|t| now.duration_since(t) >= operator.settings.video_stop())
                             || operator.last_ack.is_some_and(|t| now.duration_since(t) >= FIRST_ZERO_TIMEOUT)
                         {
+                            if operator.rth.live() {
+                                operator.stop(&app.rover,"RTH STOP").await;
+                                continue;
+                            }
                             operator.begin_hold(now);
                         }
                         let paused = operator.hold.is_some();
@@ -564,6 +649,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         let outgoing = match &mut operator.gate {
                             Gate::Idle if (operator.retry.is_some() && age < RECOVERY_AGE)
                                 || (operator.retry.is_none() && arm && neutral) => {
+                                if operator.calibration.busy() || operator.rth.preview() || operator.rth.collecting() {continue}
                                 let profile = operator.retry.or(profile);
                                 let profile = profile.unwrap_or(DriveProfile { start_pwm: 0, curve: 1.0 });
                                 if !profile.is_valid(app.max_pwm) { continue; }
@@ -575,8 +661,18 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                             }
                             Gate::Pending { .. } if !neutral && operator.retry.is_none() => Some("STOP".to_owned()),
                             Gate::Armed { .. } => {
-                                let axes = if paused { (0., 0.) } else { (throttle, steer) };
-                                Some(operator.drive(now, axes, app.max_pwm))
+                                let live=operator.rth.live();
+                                if (live || rth_hold) && operator.rth.poll(&app.rover.navigation.lock().unwrap(), now).is_err() && live {
+                                    operator.stop(&app.rover,"RTH STOP").await;
+                                    continue;
+                                }
+                                let Ok(guidance)=operator.rth.input(now,rth_hold && !paused,neutral) else {
+                                    operator.stop(&app.rover,"RTH STOP").await;
+                                    continue;
+                                };
+                                let axes = if paused { (0., 0.) } else { guidance.unwrap_or((throttle, steer)) };
+                                let limit=if guidance.is_some(){app.max_pwm.min(200)}else{app.max_pwm};
+                                Some(operator.drive(now, axes, limit))
                             }
                             _ => None,
                         };

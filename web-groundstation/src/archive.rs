@@ -36,7 +36,7 @@ pub struct Options {
     mic: bool,
 }
 
-fn authorized(app: &App, headers: &HeaderMap) -> bool {
+pub(crate) fn authorized(app: &App, headers: &HeaderMap) -> bool {
     let Some(key) = headers.get("x-openfpv-operator") else {
         return false;
     };
@@ -159,7 +159,7 @@ pub async fn media(State(app): State<App>, Path(name): Path<String>, req: Reques
     response
 }
 
-fn available_bytes(path: &std::path::Path) -> Option<u64> {
+pub(crate) fn available_bytes(path: &std::path::Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();

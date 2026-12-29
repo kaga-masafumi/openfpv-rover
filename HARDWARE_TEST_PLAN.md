@@ -21,7 +21,7 @@
 | 電源投入、USBなし起動、リセット、電圧低下、カメラ未接続 | 指令なしでPWMが上がらない。独立した遮断が有効。 |
 | 左右、正逆、ゼロ、低PWM | 指令どおりに独立して動作。速度プリセットのみでは動かない。 |
 | ARM前の走行要求、未設定の操縦元、指定外ホスト | モーターが動かない。地上局の正規ARM後にだけ走行可能。 |
-| 操縦指令を止め、PING・IMU照会・不正形式・指定外ホストの通信を継続 | PWMがゼロになり、現在のPWM指令をそのまま再送しても再始動しない。監視満了時間を反復測定。 |
+| 操縦指令を止め、PING・不正形式・指定外ホストの通信を継続 | PWMがゼロになり、現在のPWM指令をそのまま再送しても再始動しない。監視満了時間を反復測定。 |
 | STOP、物理遮断 | PWMと車輪の停止を観測。物理遮断はソフトウェア状態に関わらず機能する。 |
 | ARM待ちのキャンセルと応答遅延 | STOPで保留中のチャレンジが無効になる。古い応答で地上局が許可済みにならない。 |
 | セッション切替、重複・逆順の指令 | 旧セッションの走行指令を受理せず、現セッションの重複・逆順でPWMと監視時刻が変化しない。 |
@@ -31,7 +31,7 @@
 | 復帰待ち中の解除 | START再押下、STOP、Esc、画面離脱、パッド切断で再接続後も走行不可。再度手動ARMするまで待つ。 |
 | GUI終了、SIGTERM、強制終了、ゲームパッド抜線 | STOPまたは監視タイマーで停止。再起動時に操縦許可が必要。 |
 | AP切断・再接続、DHCP更新、ローバー再起動 | 停止し、旧指令だけで再始動しない。自動再ARM有効時は同じ操縦接続内でのみ新規ARM交換とゼロ確認後にREADY。操縦接続を失ったら手動ARM。 |
-| IMUあり・なし、データ欠落 | 接続時の姿勢テレメトリを確認。未接続・サンプル途絶時は方位補正が作用しない。 |
+| GPS・コンパスあり／なし、受信途絶 | [センサー試験](doc/navigation_ja.md)に従い、無効な現在位置の消去、操縦・停止への影響を確認。 |
 | 録画、ディスクエラー、GUI画面とログ | 録画ファイルの再生を確認。ディスク障害や終了時にも操縦停止できる。 |
 | 長時間静止稼働 | フレーム欠損、再接続、スタック・ヒープ、温度、映像と制御の継続を記録する。 |
 
@@ -60,3 +60,13 @@ The owner reported a successful drive on the base version. The full release matr
 3. With a cutoff operator present, test stale video, missing drive acknowledgments and a rover reconnect. Compare HOLD, READY and the new stick movement requirement to the [configured limits](web-groundstation/README.md#console). Confirm STOP prevents automatic recovery. Repeat with automatic re-ARM disabled. The firmware's 500 ms watchdog is a configured threshold, not measured stopping time.
 4. Check recording, download, microphone opt-in, reboot and battery-only startup. Stop on any unexpected movement, overheating or brownout. Begin ground tests only after bench acceptance, in a clear area within direct sight.
 5. Use a shared timebase for absolute camera-to-display latency. Log relative delay, delivered frame rate and frame ID gaps separately. Keep raw captures and location or device identifiers private.
+
+### Compass calibration and RTH preflight
+
+With motor power disconnected, follow the [level rotation procedure](doc/navigation_ja.md#3-校正と評価).
+Record maximum wrapped error against four independent cardinal references (target ≤10°)
+and error returning to the initial direction after a full turn (target ≤5°).
+Repeat after restarting the station. With the rover restrained and all wheels clear,
+compare stopped, constant PWM and stopped readings at a fixed heading.
+Keep autonomous output disabled until heading, magnetic interference, STOP and
+actual speed have been checked. Simulated results do not qualify hardware.

@@ -27,7 +27,7 @@ lifetime. After an idle interval it accepts a new frame sequence so a restarted
 rover can be discovered again. The gamepad client also filters video by the
 configured rover IP before applying the decoded-frame freshness check.
 
-UDP 8890 carries textual `VID`, `SPD`, `RSSI` and optional `IMU` telemetry.
+UDP 8890 carries textual `VID`, `SPD`, `RSSI` and optional `NAV1` telemetry.
 In VID messages, `ts` is the rover's camera acquisition timestamp (its own
 millisecond clock), `len` is JPEG size, `enc` and `send` are elapsed device
 times, `lag` / `q` are scheduling hints, and `ok` reflects local send status.
@@ -87,3 +87,51 @@ The operator's first control tick includes an ephemeral audio key. Send it as th
 text message to `/ws/audio`, then send `recording` every 500 ms. Each binary response
 is the UDP payload without the four-byte magic. The station closes the relay on
 operator disconnect or missing heartbeats.
+
+## Optional navigation observations
+
+The `m100` image sends one `NAV1 ` prefix and one JSON object per UDP datagram
+to port 8890 only when the stream destination equals the configured nonzero
+`CONTROL_SOURCE_IP`. No handshake, control command or watchdog renewal occurs.
+The station filters by rover IP. The sensor task attempts an update on fresh
+PVT (minimum 45 ms between sends) and a heartbeat after 200 ms without a send.
+These are scheduling targets. UDP delivery and sampling intervals can vary.
+
+| Wire field | Meaning |
+|---|---|
+| boot, seq, ms | Random boot ID, increasing packet number, monotonic rover time in ms |
+| uart, rx, bytes | UART ready, last byte time in ms (0 if absent), total bytes |
+| ubx, bad, message | Valid frames, rejected lengths/checksums, last valid class × 256 + ID |
+| count, pvt | Accepted new PVT epochs including no-fix, latest raw observation or null |
+| pvt.ms, tow, type, ok, sv | Local reception ms, GPS week ms, fix type, fixOK and valid LLH, satellites used |
+| pvt.lat, lon, msl, speed, course | Signed 1e-7 degrees, 1e-7 degrees, mm above MSL, mm/s, 1e-5 degrees |
+| pvt.hacc, vacc, utc, valid | Horizontal and vertical estimates in mm, [year,month,day,hour,minute,second], time flags |
+| mag, mag_ms, xyz | Status, last good reading ms (0 if absent), signed XYZ counts or null |
+| pwm | Signed left/right motor commands at send time, each −255…255 |
+
+Raw PVT may contain receiver placeholders. Use the normalized API for position.
+Under `/api/v1/navigation`, GET the base path for `{sample,age_ms,recording,failed}`.
+POST the base path or `/stop` to start or stop a JSONL log. GET `/logs` and
+`/logs/{name}` to list and download completed files. All require the current
+`x-openfpv-operator` session key. Writes also require a matching origin.
+
+Each JSONL line is one normalized sample at reception. It includes
+`received_unix_ms` (station), `rover_ms`, `boot`, `seq`, `pwm`, `uart`, `rx_ms`,
+`rx_bytes`, `ubx_frames`, `ubx_errors`, `last_message`, `pvt_count`, `pvt_hz`,
+`mag_status`, `mag_ms`, `mag_raw`, `magnetic_deg`, `calibration` and `gps`.
+GPS fields are `connected`, `fix_valid`, `fix_type`, `satellites`, `lat_deg`,
+`lon_deg`, `msl_m`, `speed_mps`, `course_deg`, `horizontal_accuracy_m`,
+`vertical_accuracy_m`, `utc` (whole seconds), `itow_ms` and `update_ms` (rover).
+Missing or invalid measurements are null. See the [field guide](navigation_ja.md)
+for timing, validity, coordinate conventions and offline analysis.
+
+### Receiver diagnostics
+
+Optional NAV1 `diag` reports the latest checksum-valid 92-byte NAV-PVT
+metadata, including frames rejected by the epoch filter. Fields are `ms`
+(rover reception), `frames` (total), `tow` (raw GPS week ms), `epoch`
+(first, forward, repeat, range, backward, resync), `sv`, `type`, `flags`,
+`valid` (time flags) and `invalid_llh`. It expires at 1200 ms. These fields
+carry no coordinates. Never infer a fix from them. The API and JSONL
+include `diag` and `ubx_hz` (all valid UBX frames per second). This rate
+can be positive even when there are no fresh position epochs.

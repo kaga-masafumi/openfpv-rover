@@ -5,7 +5,7 @@ Recheck the exact release commit and all visible branches, tags, pull requests, 
 
 ## Checked / 確認済み
 
-- [x] Clean clone with candidate license metadata and headers, dummy network settings, PlatformIO 6.1.18. Built `seeed_xiao_esp32s3`, `seeed_xiao_esp32s3_prod` and `imu_test`. C++ protocol executable and 16 Python tests passed.
+- [x] Clean clone with candidate license metadata and headers, dummy network settings, PlatformIO 6.1.18. Built `seeed_xiao_esp32s3`, `seeed_xiao_esp32s3_prod` and `imu_test` (historical build, since removed). C++ protocol executable and 16 Python tests passed.
 - [x] Locked Rust release build and 7 unit tests. Clean npm install and production build. Two Chromium console tests and the separate recording/playback/download test passed with emulated hardware.
 - [x] Checked staging layout and installer shell syntax without changing a live AP. Verified local Markdown links, SVG parsing and motor pin labels.
 - [x] Gitleaks scanned origin history and candidate files. Checked reachable source blobs for known private identifiers. No matches requiring redaction were found. Automated checks cannot establish that all secrets have been removed.

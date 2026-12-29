@@ -40,7 +40,7 @@ In this outdoor test, we estimated that the Wi-Fi signal reached **80–100 m**.
 
 **Ground station (not included):** reuse a suitable Linux PC and browser device if available; a new purchase is additional. Budget separately for an AP-capable USB Wi-Fi adapter (e.g. a [¥1,430 reference market price](https://internet.watch.impress.co.jp/docs/news/2006155.html)) and gamepad (e.g. [¥2,890 retail listing](https://www.ksdenki.com/item?sku=4549550297097)) if needed. These are price references, not verified-compatible peripherals. Verify Linux AP support for the actual adapter and browser Gamepad API support for the controller.
 
-This is an illustrative, untested two-wheel configuration, not a validated shopping cart. Prices, stock and actual costs vary; 4WD/6WD builds may need higher-rated drivers and power supplies. Tools, shipping and optional IMU are excluded. Check the [parts and power limits](doc/build.md) before buying: motor voltage (including fully charged battery voltage), combined stall current, driver cooling, charger cell count, current and connector compatibility, and radio/antenna requirements must be verified. Follow the battery manufacturer's charging and handling instructions.
+This is an illustrative, untested two-wheel configuration, not a validated shopping cart. Prices, stock and actual costs vary; 4WD/6WD builds may need higher-rated drivers and power supplies. Tools, shipping and optional GNSS module are excluded. Check the [parts and power limits](doc/build.md) before buying: motor voltage (including fully charged battery voltage), combined stall current, driver cooling, charger cell count, current and connector compatibility, and radio/antenna requirements must be verified. Follow the battery manufacturer's charging and handling instructions.
 
 ## Web ground station
 
@@ -73,7 +73,8 @@ Support for each camera revision still requires bench verification.
 | --- | --- |
 | Left motor ENA / IN1 / IN2 | 5 / 1 / 2 |
 | Right motor ENB / IN3 / IN4 | 6 / 3 / 4 |
-| Optional MPU6500 I²C SDA / SCL | 8 / 9 |
+| M100 Pro RX / TX (D6 / D7) | 43 / 44 |
+| QMC5883L SDA / SCL (D8 / D9) | 7 / 8 |
 
 Share logic ground between boards. Follow the motor driver and motor ratings.
 Remove enable jumpers when driving ENA/ENB from the XIAO, and verify that the
@@ -103,7 +104,9 @@ rover's **own** address in tool arguments such as `--car-host`.
 Flash with `pio run -e seeed_xiao_esp32s3_prod -t upload`. This profile starts
 on battery power without waiting for USB serial. The development profile
 `seeed_xiao_esp32s3` waits for USB CDC and provides diagnostics at 115200 baud.
-The `imu_test` environment is a standalone sensor diagnostic on GPIO 8/9.
+Optional GNSS and magnetic compass. See [wiring, passive probe and logging (Japanese)](doc/navigation_ja.md) and the [wire format](doc/udp_stream_spec.md). Use `m100_probe` with motor power disconnected for USB diagnostics and `m100` for integrated operation. Hardware validation pending.
+
+Experimental [Smart RTH](web-groundstation/README.md#smart-rth) previews a return along the recorded route. Autonomous motor output is disabled by default.
 
 ## Network and control protocol
 

@@ -2,6 +2,7 @@ mod archive;
 mod audio;
 mod control;
 mod field;
+mod navigation;
 mod settings;
 mod video;
 
@@ -108,6 +109,7 @@ struct Rover {
     frame: watch::Sender<Option<Frame>>,
     frame_times: Mutex<VecDeque<(u64, Instant)>>,
     telemetry: watch::Sender<Telemetry>,
+    navigation: Mutex<navigation::History>,
 }
 
 impl Rover {
@@ -326,9 +328,30 @@ async fn receive_telemetry(
         if matches!(source, Some(source) if peer.ip() == source)
             && let Ok(text) = std::str::from_utf8(&data[..count])
         {
+            if let Some(packet) = text.strip_prefix("NAV1 ") {
+                if count < data.len()
+                    && let Ok(sample) = serde_json::from_str(packet)
+                {
+                    rover
+                        .navigation
+                        .lock()
+                        .unwrap()
+                        .push(sample, Instant::now());
+                }
+                continue;
+            }
+            let now = Instant::now();
             rover
                 .telemetry
-                .send_modify(|telemetry| telemetry.receive(text, Instant::now()));
+                .send_modify(|telemetry| telemetry.receive(text, now));
+            if rover
+                .telemetry
+                .borrow()
+                .pwm
+                .is_some_and(|(pwm, t)| t == now && pwm != [0, 0])
+            {
+                rover.navigation.lock().unwrap().motor_activity(now);
+            }
         }
     }
 }
@@ -385,6 +408,9 @@ async fn stop_signal() {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--replay-rth") {
+        return navigation::rth::replay();
+    }
     let bind: SocketAddrV4 = required("OPENFPV_LISTEN")?
         .parse()
         .context("invalid OPENFPV_LISTEN")?;
@@ -464,6 +490,9 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let settings = Arc::new(settings::Settings::load()?);
+    let mut navigation = navigation::History::default();
+    navigation.apply(navigation::calibration::Book::open(&settings.directory));
     let rover = Arc::new(Rover {
         command,
         replies: broadcast::channel(128).0,
@@ -473,6 +502,7 @@ async fn main() -> Result<()> {
         frame: watch::channel(None).0,
         frame_times: Mutex::new(VecDeque::new()),
         telemetry: watch::channel(Telemetry::default()).0,
+        navigation: Mutex::new(navigation),
     });
     let (shutdown, signal) = watch::channel(false);
     let authority = if bind.port() == 443 {
@@ -486,7 +516,7 @@ async fn main() -> Result<()> {
         env::var_os("OPENFPV_RECORDINGS").map(PathBuf::from),
     ));
     let app = App {
-        settings: Arc::new(settings::Settings::load()?),
+        settings,
         archive: archive.clone(),
         tickets,
         rover: rover.clone(),
@@ -505,6 +535,10 @@ async fn main() -> Result<()> {
         .route("/api/v1/recordings/start", axum::routing::post(archive::start))
         .route("/api/v1/recordings/stop", axum::routing::post(archive::stop))
         .route("/api/v1/recordings/{name}", get(archive::media))
+        .route("/api/v1/navigation", get(navigation::read).post(navigation::start))
+        .route("/api/v1/navigation/stop", axum::routing::post(navigation::stop))
+        .route("/api/v1/navigation/logs", get(navigation::list))
+        .route("/api/v1/navigation/logs/{name}", get(navigation::download))
         .route("/api/v1/status", get(status))
         .route("/api/v1/snapshot.jpg", get(snapshot))
         .route("/ws/audio", get(audio::upgrade))
@@ -516,7 +550,7 @@ async fn main() -> Result<()> {
         ))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'self'; img-src 'self' blob:; connect-src 'self' wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
+            HeaderValue::from_static("default-src 'self'; img-src 'self' blob: https://tile.openstreetmap.org; connect-src 'self' wss: https://overpass-api.de/api/interpreter; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
         ))
         .with_state(app);
 

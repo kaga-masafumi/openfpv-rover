@@ -80,3 +80,9 @@ CLI/APIの使用時は直接状況を監視し、AI経由で操作する場合�
 Report concerns directly to the maintainer or through private vulnerability
 reporting when enabled. Keep live secrets and details that could put an
 operating rover at risk out of public reports.
+
+The optional `m100` build transmits precise coordinates over unencrypted UDP.
+Use an isolated, trusted link and set the operator IP explicitly. Anyone with
+operator access, including a field kiosk user, can download existing navigation
+logs. Keep logs, USB captures, track exports and georeferenced maps private.
+Exclude location data from issue reports and screenshots.

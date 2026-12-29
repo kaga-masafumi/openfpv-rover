@@ -36,6 +36,6 @@
 <path d="M253 333H365" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
 <path d="M595 333H707" stroke="#4de1c2" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
 <text x="799" y="339" font-size="18" text-anchor="middle" fill="#eff8ff">IN4</text>
-<text x="480" y="397" font-size="17" text-anchor="middle" fill="#4de1c2">Optional MPU6500     •     D9 / GPIO8 ↔ SDA      ·      D10 / GPIO9 → SCL</text>
+<text x="480" y="397" font-size="17" text-anchor="middle" fill="#4de1c2">M100 Pro   •   RX D6/43   ·   TX D7/44   ·   SDA D8/7   ·   SCL D9/8</text>
 <text x="480" y="437" font-size="16" text-anchor="middle" fill="#bad2e3">Common GND     /     Remove ENA and ENB jumpers before connecting PWM</text>
 </svg>

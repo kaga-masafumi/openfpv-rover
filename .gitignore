@@ -113,3 +113,7 @@ operator-passphrase
 *.pfx
 *.webm
 *.webm.part
+navigation-private/
+nav-*.jsonl
+nav-*.jsonl.part
+nav-*.csv

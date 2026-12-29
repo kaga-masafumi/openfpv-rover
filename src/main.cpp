@@ -1,4 +1,4 @@
-#if !defined(MOTOR_TEST) && !defined(IMU_TEST)
+#if !defined(MOTOR_TEST)
 
 #include "rover_app_shared.h"
 #include "xiao_camera_gpio.h"
@@ -18,29 +18,12 @@ uint32_t g_last_rssi_ms = 0;
 TaskHandle_t g_control_task = nullptr;
 TaskHandle_t g_video_task = nullptr;
 TaskHandle_t g_wifi_task = nullptr;
-TaskHandle_t g_imu_task = nullptr;
 SemaphoreHandle_t g_telemetry_mutex = nullptr;
-SemaphoreHandle_t g_imu_mutex = nullptr;
 
 int g_active_left = 0;
 int g_active_right = 0;
 
-MPU6500 g_imu;
-std::atomic<bool> g_imu_ready{false};
-float g_roll_deg = 0.0f;
-float g_pitch_deg = 0.0f;
-std::atomic<float> g_yaw_deg{0.0f};
-std::atomic<bool> g_imu_telemetry_enabled{false};
-float g_gyro_bias_x = 0.0f;
-float g_gyro_bias_y = 0.0f;
-float g_gyro_bias_z = 0.0f;
-MPU6500Sample g_last_imu_sample = {};
-bool g_last_imu_sample_valid = false;
-uint32_t g_last_imu_sample_ms = 0;
 uint32_t g_last_speed_udp_ms = 0;
-bool g_heading_hold_enabled = false;
-bool g_heading_hold_active = false;
-float g_heading_target_deg = 0.0f;
 
 void setup() {
   pinMode(PIN_IN1, OUTPUT);
@@ -77,11 +60,6 @@ void setup() {
   if (!g_telemetry_mutex) {
     usb_console::println("Warning: telemetry mutex init failed (feature disabled)");
   }
-  g_imu_mutex = xSemaphoreCreateMutex();
-  if (!g_imu_mutex) {
-    usb_console::println("Warning: IMU mutex init failed (feature disabled)");
-  }
-
   camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
@@ -132,12 +110,6 @@ void setup() {
   usb_console::print("IP address: ");
   usb_console::println(WiFi.localIP());
   applyFixedVideoTargetFromConfig();
-
-  if (initImu()) {
-    usb_console::println("IMU ready");
-  } else {
-    usb_console::println("IMU not detected; telemetry will be disabled");
-  }
 
   if (udpVideo.begin(0)) {
     usb_console::println("UDP video socket initialised");
@@ -190,22 +162,16 @@ void setup() {
                               WIFI_TASK_CORE) != pdPASS) {
     usb_console::println("Failed to start Wi-Fi task");
   }
-  if (xTaskCreatePinnedToCore(imuTask,
-                              "imu",
-                              IMU_TASK_STACK,
-                              nullptr,
-                              IMU_TASK_PRIO,
-                              &g_imu_task,
-                              IMU_TASK_CORE) != pdPASS) {
-    usb_console::println("Failed to start IMU task");
-  }
   if (xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 1, nullptr, 0) != pdPASS) {
     usb_console::println("Microphone unavailable");
   }
+#ifdef ROVER_M100
+  startNavigation();
+#endif
 }
 
 void loop() {
   vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
-#endif  // !defined(MOTOR_TEST) && !defined(IMU_TEST)
+#endif  // !defined(MOTOR_TEST)

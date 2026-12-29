@@ -11,6 +11,8 @@ jobs:
         run: |
           g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/protocol_test.cpp -o /tmp/rover-protocol-test
           /tmp/rover-protocol-test
+          g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/navigation_test.cpp -o /tmp/rover-navigation-test
+          /tmp/rover-navigation-test
           ROVER_PROTOCOL_TEST=/tmp/rover-protocol-test python3 -m unittest discover -s tests -v
       - name: Install build and ground-station dependencies
         run: |

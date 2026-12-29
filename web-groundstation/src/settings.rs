@@ -34,7 +34,7 @@ impl Failsafe {
 }
 
 pub struct Settings {
-    directory: PathBuf,
+    pub(crate) directory: PathBuf,
     pub current: Mutex<Failsafe>,
 }
 

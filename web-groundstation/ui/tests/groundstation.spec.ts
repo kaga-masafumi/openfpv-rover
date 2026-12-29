@@ -31,6 +31,13 @@ test.beforeAll(async () => {
   const key = join(scratch, 'key.pem')
   const password = join(scratch, 'operator')
   writeFileSync(password, passphrase)
+  if (process.env.TEST_RTH_LIVE === '1') {
+    writeFileSync(join(scratch, 'compass.json'), JSON.stringify({
+      active: { compass: {yaw_deg: 0, invert_y: false, calibration: [0,0,1,1]}, verified: true,
+        declination: 0, quality: {cv: 0.03, grade:'Excellent', samples:120, timestamp_ms:1} },
+      previous: null,
+    }))
+  }
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
     '-noenc', '-days', '1', '-subj', '/CN=OpenFPV test',
     '-addext', 'subjectAltName=IP:' + address, '-keyout', key, '-out', cert], { stdio: 'ignore' })
@@ -64,7 +71,9 @@ test.beforeAll(async () => {
   }
   app = spawn(binary, [], {
     env: {
-      ...process.env, OPENFPV_STATE_DIR: scratch, ...(testArchive ? { OPENFPV_RECORDINGS: scratch } : {}), OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
+      ...process.env,
+      OPENFPV_RTH: process.env.TEST_RTH_LIVE === '1' ? 'enabled' : '', OPENFPV_DECLINATION_DEG: '0', OPENFPV_COMPASS: '{"calibration":[0,0,1,1]}',
+      OPENFPV_STATE_DIR: scratch, ...(testArchive ? { OPENFPV_RECORDINGS: scratch } : {}), OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
       OPENFPV_TLS_CERT: cert, OPENFPV_TLS_KEY: key, OPENFPV_PASSPHRASE_FILE: password,
       OPENFPV_UI: join(root, 'ui/dist'), OPENFPV_MAX_PWM: '35',
     }, stdio: ['ignore', 'ignore', 'pipe'],
@@ -87,6 +96,7 @@ test.afterAll(async () => {
 })
 
 function video(jpeg: Buffer) {
+  clearInterval(stream)
   const frame = Buffer.alloc(16 + jpeg.length)
   frame.writeUInt16LE(1, 4)
   frame.writeUInt16LE(jpeg.length, 6)
@@ -286,6 +296,8 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await stopTime.press('Home')
   await page.locator('.language select').selectOption('en')
   await expect(page.getByText('Video loss timeout', {exact:false})).toBeVisible()
+  await expect(stopTime).toHaveValue('500')
+  expect(await trySave(5100)).toBe('invalid')
   await expect(stopTime).toHaveValue('500')
   await page.locator('.language select').selectOption('ja')
   await page.locator('#hold_ack_ms').press('Home')
@@ -512,4 +524,389 @@ test('station archive records, plays and downloads over HTTPS', async ({ page })
   await expect(reader.getByText('ダウンロード', { exact: true })).toBeVisible()
   await reader.close()
   expect(readFileSync(await file.path()).subarray(0, 4).toString('hex')).toBe('1a45dfa3')
+})
+
+async function markerOffset(page: Page) {
+  return page.locator('.rover-marker').evaluate(marker => {
+    const svg = marker.closest('svg')!.getBoundingClientRect()
+    const dot = marker.querySelector('circle[r="5"]')!.getBoundingClientRect()
+    return Math.hypot(dot.x + dot.width/2 - svg.x - svg.width/2,
+      dot.y + dot.height/2 - svg.y - svg.height/2)
+  })
+}
+
+async function dragMap(page: Page) {
+  const map = page.locator('.track')
+  await map.scrollIntoViewIfNeeded()
+  const box = (await map.boundingBox())!
+  await page.mouse.move(box.x + box.width/2, box.y + box.height/2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width/2 + 55, box.y + box.height/2 + 20)
+  await page.mouse.up()
+}
+
+test('operator navigation separates no fix, course and magnetic heading, expires and exports JSONL', async ({
+  page,
+}) => {
+  test.skip(testArchive)
+  await page.goto(origin)
+  await japanese(page)
+  const path = '/api/v1/navigation'
+  for (const suffix of ['', '/logs'])
+    expect((await page.request.get(origin + path + suffix)).status()).toBe(403)
+  await login(page)
+  await page.getByRole('button', { name: 'GPS', exact: true }).click()
+  const panel = page.locator('.nav-panel')
+  let seq = 0
+  let stalled = false
+  let disconnected = false
+  let fix = false
+  const first = messages.length
+  const feed = setInterval(() => {
+    seq++
+    const ms = seq * 100
+    const raw = {
+      boot: 4,
+      seq,
+      ms,
+      uart: true,
+      rx: disconnected ? 1 : ms,
+      bytes: 500,
+      ubx: seq,
+      bad: 0,
+      message: 263,
+      count: stalled ? 1 : seq,
+      diag: stalled ? { ms, frames: seq, tow: 0, epoch: 'repeat', sv: 0, type: 0, flags: 0, valid: 0, invalid_llh: false } : null,
+      pvt: disconnected || stalled
+        ? null
+        : {
+            ms,
+            tow: ms,
+            type: 3,
+            ok: fix,
+            sv: 12,
+            lat: 123456789,
+            lon: 100000000 + seq,
+            msl: 4321,
+            speed: 2000,
+            course: 12000000,
+            hacc: 1400,
+            vacc: 2100,
+            utc: [2026, 1, 1, 0, 0, 0],
+            valid: 7,
+          },
+      mag: 'ok',
+      mag_ms: ms,
+      xyz: [0, -10, 100],
+      pwm: [-45, 45],
+    }
+    udp.send('NAV1 ' + JSON.stringify(raw), 8890, address)
+  }, 100)
+  try {
+    await expect(panel).toContainText('未測位')
+    await expect(panel).not.toContainText('12.3456789')
+    await panel.getByText('ログ開始').click()
+    await expect(panel).toContainText('ログ停止')
+    fix = true
+    await expect(panel).toContainText('12.3456789')
+    await expect(panel).toContainText('120.0°')
+    await expect(panel).toContainText('90.0°')
+    await expect(panel.locator('svg circle')).toHaveCount(2)
+    await expect(panel.locator('svg path[stroke="#64efd8"]')).toHaveAttribute('d', /L/)
+    await expect(panel.locator('.map-heading')).toHaveAttribute('transform', 'rotate(90)')
+    await expect(panel.locator('.map-course')).toHaveAttribute('transform', 'rotate(120)')
+    await dragMap(page)
+    await panel.getByText('＋',{exact:true}).click()
+    await expect.poll(() => markerOffset(page)).toBeLessThan(1)
+    await panel.getByText('地図を拡大').click()
+    await dragMap(page)
+    await expect.poll(() => markerOffset(page)).toBeGreaterThan(30)
+    await panel.getByText('戻る',{exact:true}).click()
+    await expect.poll(() => markerOffset(page)).toBeLessThan(1)
+    await panel.getByText('地図画像').click()
+    await panel.getByLabel('北,西,南,東 (°)').fill('12.346,9.999,12.345,10.001')
+    const buffer = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      return canvas.toDataURL().split(',')[1]!
+    })
+    await panel.locator('input[type=file]').setInputFiles({
+      name: 'map.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(buffer, 'base64'),
+    })
+    await expect(panel.locator('svg image')).toHaveAttribute('href', /^blob:/)
+    await panel.getByText('ログ停止').click()
+    await expect(panel).toContainText('JSONL · 1')
+    await panel.getByText('JSONL · 1').click()
+    const event = page.waitForEvent('download')
+    await panel.getByText(/↓ /).click()
+    const log = readFileSync(await (await event).path(), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(log.some((row) => row.gps.fix_valid && row.gps.lat_deg === 12.3456789 && row.pwm[0] === -45)).toBe(
+      true,
+    )
+    expect(log.every((row) => row.gps.fix_valid || row.gps.lat_deg === null)).toBe(true)
+    expect(JSON.stringify(await (await page.request.get(origin + '/api/v1/status')).json())).not.toContain(
+      '12.3456789',
+    )
+    stalled = true
+    await expect(panel).toContainText('測位更新なし')
+    await expect(panel.locator('.rover-marker')).toHaveCount(0)
+    await expect(panel).toContainText('SV 0')
+    await expect(panel).toContainText('0 · repeat')
+    await expect(panel).toContainText('10.0 Hz · 1')
+    await expect(panel).not.toContainText('12.3456789')
+    await expect(panel).toContainText('90.0°')
+    stalled = false
+    await expect(panel.locator('.rover-marker')).toBeVisible()
+    await expect.poll(() => markerOffset(page)).toBeLessThan(1)
+    disconnected = true
+    await expect(panel).toContainText('未接続')
+    await expect(panel).toContainText('90.0°')
+    await expect(panel).not.toContainText('12.3456789')
+  } finally {
+    clearInterval(feed)
+  }
+  await expect(panel).toContainText('受信なし')
+  await expect(panel).not.toContainText('12.3456789')
+  await expect(panel.locator('svg circle')).toHaveCount(0)
+  expect(messages.slice(first).some((line) => /^(ARM|DRIVE)/.test(line))).toBe(false)
+})
+
+test('map saves one offline area without a fix and only contacts providers on request', async ({ page }) => {
+  test.skip(testArchive)
+  let downloads = 0,
+    tiles = 0
+  await page.route('https://overpass-api.de/**', async (route) => {
+    downloads++
+    const data = new URLSearchParams(route.request().postData()!).get('data')
+    expect(data).toContain('way[highway]')
+    await route.fulfill({
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      json: {
+        elements: [
+          {
+            tags: { highway: 'primary' },
+            geometry: [
+              { lat: 51.499, lon: -0.129 },
+              { lat: 51.501, lon: -0.125 },
+            ],
+          },
+        ],
+      },
+    })
+  })
+  await page.route('https://tile.openstreetmap.org/**', async (route) => {
+    tiles++
+    await route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    })
+  })
+  await page.goto(origin)
+  await japanese(page)
+  await login(page)
+  const gps = page.getByRole('button', { name: 'GPS', exact: true })
+  await gps.click()
+  const panel = page.locator('.nav-panel')
+  const settings = panel.locator('.map-source summary')
+  await settings.click()
+  expect(downloads + tiles).toBe(0)
+  await panel.getByLabel('Latitude, Longitude').fill('51.5,-0.127')
+  await panel.getByText('地図を保存').click()
+  await expect(panel.locator('.saved-area')).toBeVisible()
+  await expect(panel.locator('.saved-area path').nth(4)).toHaveAttribute('d', /L/)
+  await expect(panel.locator('.track circle')).toHaveCount(0)
+  await gps.click()
+  await gps.click()
+  await expect(panel.locator('.saved-area')).toBeVisible()
+  expect(downloads).toBe(1)
+  expect(tiles).toBe(0)
+  await panel.getByText('地図を拡大').click()
+  await expect(panel.locator('.map-expanded')).toBeVisible()
+  const area = panel.locator('.saved-area > rect')
+  const before = Number(await area.getAttribute('width'))
+  await panel.getByText('＋', { exact: true }).click()
+  await expect.poll(async () => Number(await area.getAttribute('width'))).toBeCloseTo(before * 2)
+  const box = (await panel.locator('.track').boundingBox())!
+  await page.mouse.move(box.x + 60, box.y + 60)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 90, box.y + 60)
+  await page.mouse.up()
+  await expect(panel.getByText('追従')).toHaveAttribute('aria-pressed', 'false')
+  await panel.getByText('追従').click()
+  await panel.getByText('戻る', { exact: true }).click()
+  await settings.click()
+  const online = panel.locator('.map-source input[type=checkbox]')
+  await online.check()
+  await expect.poll(() => tiles).toBeGreaterThan(0)
+  await online.uncheck()
+  await panel.getByText('地図を削除').click()
+  await expect(panel.locator('.saved-area')).toHaveCount(0)
+})
+
+test('RTH preview has no motion authority and live guidance stops on lost GPS', async ({page}) => {
+  test.skip(testArchive)
+  test.setTimeout(40000)
+  const live = process.env.TEST_RTH_LIVE === '1'
+  await page.addInitScript(() => {
+    const pad = {buttons: {}, id: 'RTH test', connected: true, index: 0, mapping: 'standard', axes: [0,0,0,0]}
+    Object.defineProperty(navigator, 'getGamepads', {value: () => [pad]})
+  })
+  await page.goto(origin)
+  await japanese(page)
+  const jpeg = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
+  video(Buffer.from(jpeg, 'base64'))
+  await login(page)
+  await page.getByRole('button', {name:'GPS',exact:true}).click()
+  const rth = page.locator('.rth')
+  const first = messages.length
+  let seq = 0, travel = false, east = 0
+  const feed = setInterval(() => {
+    const ms = ++seq * 100
+    const moving = travel && east < 1200
+    if (moving) east += 15
+    udp.send('NAV1 ' + JSON.stringify({
+      boot: 101, seq, ms, uart:true, rx:ms, bytes:seq*100, ubx:seq, bad:0, message:263, count:seq,
+      pvt:{ms, tow:ms, type:3,ok:true,sv:12,lat:0,lon:east,msl:0,speed:moving?1500:0,
+        course:9000000,hacc:900,vacc:1200,utc:[2026,1,1,0,0,0],valid:7},
+      mag:'ok',mag_ms:ms,xyz:[0,100,0],pwm:moving?[22,22]:[0,0],
+    }),8890,address)
+  },100)
+  try {
+    await expect(rth).toContainText('SET HOME')
+    await sleep(500)
+    await rth.getByText('SET HOME').click()
+    await expect(rth).toContainText('/10 s')
+    await expect(page.locator('.rth-route')).toBeVisible({timeout:13000})
+    travel = true
+    await rth.getByText('仮想帰還').click({timeout:12000})
+    await expect(rth).toContainText('モーター停止')
+    await expect(rth).toContainText('THR 0.55')
+    expect(messages.slice(first).some(m => /^(ARM|DRIVE)/.test(m))).toBe(false)
+    await rth.getByText('CANCEL · STOP').click()
+    await page.getByText('地図を拡大').click()
+    await dragMap(page)
+    await expect.poll(() => markerOffset(page)).toBeGreaterThan(30)
+    await page.getByRole('button',{name:'ARM',exact:true}).click()
+    await expect(page.locator('.map-expanded')).toHaveCount(0)
+    await expect.poll(() => markerOffset(page)).toBeLessThan(1)
+    const button = rth.locator('.rth-hold')
+    if (!live) {
+      await expect(button).toBeDisabled()
+      await expect(rth).toContainText('実走行無効')
+      return
+    }
+    await expect(button).toBeEnabled()
+    await button.click({delay:300})
+    await sleep(300)
+    const motion = () => messages.slice(first).some(m => m.startsWith('DRIVE ') && !m.endsWith(' 0 0'))
+    expect(motion()).toBe(false)
+    await button.hover()
+    await page.mouse.down()
+    await expect(rth).toContainText('自動帰還中')
+    await page.mouse.up()
+    await expect.poll(motion).toBe(true)
+    clearInterval(feed)
+    const index = messages.length
+    await expect.poll(() => messages.slice(index).includes('STOP'),{timeout:1500}).toBe(true)
+    await sleep(1000)
+    const after = messages.slice(index)
+    expect(after.slice(after.indexOf('STOP')).some(m => /^(ARM|DRIVE)/.test(m))).toBe(false)
+  } finally {
+    clearInterval(feed)
+    clearInterval(stream)
+  }
+})
+
+test('compass calibration without GPS blocks ARM, previews and restores station settings', async ({page}) => {
+  test.skip(testArchive)
+  const start = messages.length
+  await page.addInitScript(() => {
+    const send = WebSocket.prototype.send
+    let frame = 0, tick = 0
+    WebSocket.prototype.send = function(data) {
+      if (this.url.endsWith('/ws/control') && !('testOperator' in window)) {
+        Object.assign(window, {testOperator:this, attemptArm: () => this.send(JSON.stringify({
+          type:'input', tick, frame, arm:true, throttle:0, steer:0
+        }))})
+        this.addEventListener('message', e => {tick = JSON.parse(e.data).tick ?? tick})
+      }
+      if (this.url.endsWith('/ws/video') && !('testVideo' in window)) {
+        Object.assign(window,{testVideo:true})
+        this.addEventListener('message', e=>{frame=Number(new DataView(e.data).getBigUint64(0))})
+      }
+      send.call(this,data)
+    }
+  })
+  await page.goto(origin)
+  await japanese(page)
+  const jpeg=await page.evaluate(()=>document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
+  video(Buffer.from(jpeg,'base64'))
+  await login(page)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await expect(button('GPS')).toBeVisible()
+  await button('設定').click()
+  const panel=page.locator('.compass')
+  let seq=0, rotating=true, moving=false
+  const timer=setInterval(()=>{
+    const ms=++seq*70
+    const a=rotating?2*Math.PI*seq/96:0
+    udp.send('NAV1 '+JSON.stringify({
+      boot:303,seq,ms,uart:false,rx:0,bytes:0,ubx:0,bad:0,message:0,count:0,pvt:null,
+      mag:'ok',mag_ms:ms,xyz:[Math.round(100+600*Math.cos(a)),Math.round(50-300*Math.sin(a)),100],
+      pwm:moving?[10,0]:[0,0],
+    }),8890,address)
+  },70)
+  try {
+    await button('校正開始').click()
+    await expect(button('操縦')).toBeDisabled()
+    await expect(button('結果を確認')).toBeDisabled()
+    await page.evaluate(()=>{
+      const socket=(window as unknown as {testOperator:WebSocket}).testOperator
+      socket.send(JSON.stringify({type:'set_home'}))
+      socket.send(JSON.stringify({type:'preview'}))
+      const target=window as unknown as {attemptArm:()=>void}
+      target.attemptArm()
+    })
+    await expect(button('結果を確認')).toBeEnabled({timeout:13000})
+    await button('結果を確認').click()
+    rotating=false
+    await expect(panel).toContainText('優良')
+    await panel.getByLabel('既知の磁気方位').fill('90')
+    await sleep(350)
+    await button('補正角を計算').click()
+    await expect(panel.locator('input[type=number]').first()).toHaveValue('90')
+    await panel.getByLabel('磁気偏角').fill('-7.5')
+    await panel.getByLabel('時計回り').check()
+    await expect(panel).toContainText('82.5°')
+    await button('コンパス設定を保存').click()
+    await expect(panel).toContainText('基地局に保存しました')
+    const saved=()=>JSON.parse(readFileSync(join(scratch,'compass.json'),'utf8')).active
+    expect(saved().quality.grade).toBe('Excellent')
+    expect(saved().verified).toBe(true)
+    expect(saved().declination).toBe(-7.5)
+    await button('校正開始').click()
+    await expect(button('操縦')).toBeDisabled()
+    moving=true
+    await expect(panel).toContainText('モーター出力を検出しました')
+    moving=false
+    expect(saved().verified).toBe(true)
+    await button('リセット').click()
+    await button('リセットを実行').click()
+    await expect(panel).toContainText('品質未確認')
+    expect(saved().declination).toBe(null)
+    await button('前の設定に戻す').click()
+    await button('復元を実行').click()
+    await expect(panel).toContainText('優良')
+    expect(saved().verified).toBe(true)
+    expect(messages.slice(start).some(m=>/^(ARM|DRIVE)/.test(m))).toBe(false)
+    await page.setViewportSize({width:390,height:844})
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+  } finally {clearInterval(timer); clearInterval(stream)}
 })

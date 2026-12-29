@@ -1,4 +1,4 @@
-#if !defined(MOTOR_TEST) && !defined(IMU_TEST)
+#if !defined(MOTOR_TEST)
 
 #include "rover_app_shared.h"
 #include "wifi_config.h"
@@ -26,12 +26,6 @@ inline int clampSpeed(int speed) {
   if (speed > PWM_MAX) return PWM_MAX;
   if (speed < -PWM_MAX) return -PWM_MAX;
   return speed;
-}
-
-inline int signOf(int value) {
-  if (value > 0) return 1;
-  if (value < 0) return -1;
-  return 0;
 }
 
 inline void setDirPins(int in_a, int in_b, bool forward) {
@@ -75,61 +69,10 @@ void applyMotorOutputs(int left, int right) {
   g_active_right = clampSpeed(right);
   setMotorLeft(g_active_left);
   setMotorRight(g_active_right);
+#ifdef ROVER_M100
+  navigationPwm(g_active_left, g_active_right);
+#endif
   sendSpeedTelemetryIfNeeded(true);
-}
-
-inline float wrap180(float deg) {
-  deg = fmodf(deg, 360.0f);
-  if (deg > 180.0f) deg -= 360.0f;
-  if (deg < -180.0f) deg += 360.0f;
-  return deg;
-}
-
-void maybeApplyHeadingHold(int &left, int &right) {
-  MPU6500Sample sample;
-  uint32_t sample_ms = 0;
-  if (!g_heading_hold_enabled || !loadImuSample(sample, sample_ms) ||
-      millis() - sample_ms > 100) {
-    g_heading_hold_active = false;
-    return;
-  }
-  const float yaw = g_yaw_deg.load();
-
-  const int left_sign = signOf(left);
-  const int right_sign = signOf(right);
-  if (left_sign == 0 || right_sign == 0 || left_sign != right_sign) {
-    g_heading_hold_active = false;
-    return;
-  }
-
-  if (!g_heading_hold_active) {
-    g_heading_target_deg = yaw;
-    g_heading_hold_active = true;
-  }
-
-  const float err = wrap180(g_heading_target_deg - yaw);
-  float diff = HEADING_KP * err;
-  if (diff > HEADING_CORR_MAX) diff = HEADING_CORR_MAX;
-  if (diff < -HEADING_CORR_MAX) diff = -HEADING_CORR_MAX;
-  const int corr = static_cast<int>(lrintf(diff));
-  left = left_sign > 0 ? max(0, left + corr) : min(0, left + corr);
-  right = right_sign > 0 ? max(0, right - corr) : min(0, right - corr);
-}
-
-void applyMotorOutputsWithHeading(int left, int right, bool allow_heading) {
-  if (allow_heading) {
-    maybeApplyHeadingHold(left, right);
-  } else {
-    g_heading_hold_active = false;
-  }
-  applyMotorOutputs(left, right);
-}
-
-void driveDirect(int left, int right) {
-  left = clampSpeed(left);
-  right = clampSpeed(right);
-  const bool allow_heading = (signOf(left) != 0 && signOf(left) == signOf(right));
-  applyMotorOutputsWithHeading(left, right, allow_heading);
 }
 
 void ensureWifiConnected() {
@@ -152,7 +95,9 @@ void stopAll() {
   setMotorRight(0);
   g_active_left = 0;
   g_active_right = 0;
-  g_heading_hold_active = false;
+#ifdef ROVER_M100
+  navigationPwm(0, 0);
+#endif
 }
 
 bool telemetryReady() {
@@ -312,7 +257,7 @@ void handleUdpOnce(const IPAddress &operator_ip, bool operator_configured, unsig
     const auto result = motion_lease.acceptMotion(now, cmd.token, cmd.sequence);
     const char *status = "ERR SESSION";
     if (result == control::MotionResult::Accepted) {
-      driveDirect(cmd.values[0], cmd.values[1]);
+      applyMotorOutputs(cmd.values[0], cmd.values[1]);
       status = "OK DRIVE";
     } else if (result == control::MotionResult::Order) {
       status = "ERR ORDER";
@@ -324,52 +269,7 @@ void handleUdpOnce(const IPAddress &operator_ip, bool operator_configured, unsig
     return;
   }
 
-  if (!strcmp(buf, "IMU")) {
-    if (!g_imu_ready) {
-      reply("ERR IMU_OFFLINE\n");
-    } else {
-      MPU6500Sample sample = {};
-      uint32_t sample_ms = 0;
-      if (!loadImuSample(sample, sample_ms)) {
-        reply("ERR IMU_NO_DATA\n");
-      } else {
-        (void)sample_ms;
-        const float mag = accelMagnitude(sample);
-        char resp[120];
-        snprintf(resp,
-                 sizeof(resp),
-                 "IMU AX=%+.2f AY=%+.2f AZ=%+.2f |A|=%.2f GX=%+.1f GY=%+.1f GZ=%+.1f\n",
-                 sample.accelX,
-                 sample.accelY,
-                 sample.accelZ,
-                 mag,
-                 sample.gyroX,
-                 sample.gyroY,
-                 sample.gyroZ);
-        reply(resp);
-      }
-    }
-  } else if (!strcmp(buf, "IMU ON")) {
-    g_imu_telemetry_enabled = true;
-    reply("OK IMU ON\n");
-  } else if (!strcmp(buf, "IMU OFF")) {
-    g_imu_telemetry_enabled = false;
-    reply("OK IMU OFF\n");
-  } else if (!strcmp(buf, "HH ON") || !strcmp(buf, "HEADING ON")) {
-    if (!g_imu_ready) {
-      reply("ERR IMU_OFFLINE\n");
-    } else {
-      g_heading_hold_enabled = true;
-      g_heading_hold_active = false;
-      reply("OK HEADING HOLD ON\n");
-    }
-  } else if (!strcmp(buf, "HH OFF") || !strcmp(buf, "HEADING OFF")) {
-    g_heading_hold_enabled = false;
-    g_heading_hold_active = false;
-    reply("OK HEADING HOLD OFF\n");
-  } else {
-    reply("ERR UNKNOWN\n");
-  }
+  reply("ERR UNKNOWN\n");
 }
 
 void controlTask(void * /*param*/) {
@@ -414,4 +314,4 @@ void wifiTask(void * /*param*/) {
   }
 }
 
-#endif  // !defined(MOTOR_TEST) && !defined(IMU_TEST)
+#endif  // !defined(MOTOR_TEST)

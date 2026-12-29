@@ -1,4 +1,4 @@
-#if !defined(MOTOR_TEST) && !defined(IMU_TEST)
+#if !defined(MOTOR_TEST)
 
 #include "rover_app_shared.h"
 #include "wifi_config.h"
@@ -114,4 +114,4 @@ void videoTask(void * /*param*/) {
   }
 }
 
-#endif  // !defined(MOTOR_TEST) && !defined(IMU_TEST)
+#endif  // !defined(MOTOR_TEST)

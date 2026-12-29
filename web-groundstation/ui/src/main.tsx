@@ -1,3 +1,6 @@
+import { CompassPanel, type CompassState } from './Compass'
+import type { ReturnState } from './Rth'
+import { Navigation } from './Navigation'
 import { useLanguage, LanguagePicker, LanguageProvider } from './i18n'
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -24,7 +27,7 @@ type Status = {
   pwm: [number, number] | null
   pwm_age_ms: number | null
 }
-type Tick = { stop_reason: string | null; video_remaining_ms: number | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; stop_ack: number | null }
+type Tick = { compass?: CompassState; rth?: ReturnState; stop_reason: string | null; video_remaining_ms: number | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; stop_ack: number | null }
 type ControlError = { field_key?: string; type: 'error'; code: 'unauthorized' | 'busy' }
 
 function websocket(path: string) {
@@ -135,6 +138,12 @@ function Groundstation() {
   const [osd, toggleOsd] = useVideoSetting('openfpv-osd', true)
   const orientation = useRef({ rotated, mirrored })
   const [audioKey, setAudioKey] = useState<string>()
+  const [compass,setCompass] = useState<CompassState>()
+  const calibrating = !!compass && compass.phase !== "idle"
+  const [rth, setRth] = useState<ReturnState>()
+  const rthHeld = useRef(false)
+  const [showGps,setShowGps] = useState(false)
+  const [gpsLog,setGpsLog] = useState(false)
   const [withMic, setWithMic] = useState(false)
   const recording = useVideoRecording(orientation, audioKey)
   const recordFrame = recording.draw
@@ -164,6 +173,7 @@ function Groundstation() {
   }, [rotated, mirrored])
 
   function stop(reason = '手動 STOP') {
+    rthHeld.current = false
     if (active(liveControl.current)) setStopNote(reason)
     armButton.reset()
     pendingArm.current = null
@@ -354,6 +364,9 @@ function Groundstation() {
         setError(value.code === 'busy' ? '別の端末が操縦権を持っています。' : local ? '自動接続の期限が切れました。アプリを開き直してください。' : 'パスフレーズが一致しません。')
         return
       }
+      if(value.compass) setCompass(value.compass)
+      const snapshot = value.rth
+      if (snapshot) setRth(prev => ({...snapshot, path: snapshot.path ? [...(prev?.path ?? []).slice(0,snapshot.offset ?? 0), ...snapshot.path] : prev?.path}))
       if (value.audio_key) setAudioKey(value.audio_key)
       setAccess('operator')
       if (value.state === 'armed' && liveControl.current !== 'armed') setStopNote('')
@@ -396,7 +409,7 @@ function Groundstation() {
       pendingArm.current = null
       if (stopping) return
       if (socket.bufferedAmount === 0) {
-        socket.send(JSON.stringify({ type: 'input', tick: value.tick, frame: drawn.current.id, ...axes,
+        socket.send(JSON.stringify({ type: 'input', rth_hold: rthHeld.current, tick: value.tick, frame: drawn.current.id, ...axes,
           arm: profile !== null, profile: profile ?? undefined }))
       } else if (active(value.state)) {
         // Drop stale inputs and disarm without giving up the operator connection.
@@ -416,6 +429,11 @@ function Groundstation() {
       if (active(liveControl.current)) setStopNote('操縦接続の切断')
       liveControl.current = 'idle'
       setAudioKey(undefined)
+      rthHeld.current = false
+      setCompass(undefined)
+      setRth(undefined)
+      setGpsLog(false)
+      setShowGps(false)
       if (retry && !released.current) {
         setAccess('connecting')
         setError('操縦接続を復旧中です。復旧後は中立に戻して再度 ARM してください。')
@@ -436,7 +454,7 @@ function Groundstation() {
   const profile = status && selectedProfile
     ? { ...selectedProfile, start_pwm: Math.min(selectedProfile.start_pwm, status.max_pwm) }
     : null
-  const canArm = page === '操縦' && access === 'operator' && control === 'idle' && videoFresh && !!padName && neutral && profile !== null
+  const canArm = !calibrating && rth?.mode !== 'preview' && rth?.mode !== 'capture' && page === '操縦' && access === 'operator' && control === 'idle' && videoFresh && !!padName && neutral && profile !== null
   useLayoutEffect(() => {
     armProfile.current = canArm && status?.connected ? profile : null
     if (!armProfile.current) armButton.reset()
@@ -460,7 +478,7 @@ function Groundstation() {
         <nav aria-label={t('基地局')}>
           {(['操縦', '録画', '設定'] as const).map(name =>
             <button key={name} aria-current={page === name ? 'page' : undefined}
-              disabled={saving || (locked && name !== '操縦')}
+              disabled={saving || calibrating || (locked && name !== '操縦')}
               title={locked && name !== '操縦' ? t('STOP後に移動できます') : undefined}
               onClick={() => {
                 if (page === name || (liveControl.current !== 'idle' && name !== '操縦')) return
@@ -481,6 +499,7 @@ function Groundstation() {
         <section className="feed" aria-label={t('FPV 映像')}>
           <div className={'viewport ' + (videoFresh ? 'live' : '')}>
             <canvas className={(rotated ? 'rotated ' : '') + (mirrored ? 'mirrored' : '')} ref={canvas} width={640} height={480} />
+            {rth?.mode === 'live' && <strong className="rth-banner">RTH · {rth.distance?.toFixed(1)} m</strong>}
             {osd && <Osd hidden={osdItems.hidden}
               mode={visibleControl !== 'idle' ? visibleControl : !status ? 'unknown' : !status.connected ? 'offline' : 'idle'}
               signal={status?.connected ? signal : null} motors={status?.connected ? pwm : null}
@@ -492,6 +511,12 @@ function Groundstation() {
             {visibleControl === 'ready' && <strong className="video-hold">{t('READY ・ スティックを新たに倒すと発進')}</strong>}
             {!videoFresh && <div className="waiting"><p>{Number.isFinite(imageAge) ? t('映像が途切れました') : t('ローバーからの映像を待っています')}</p></div>}
           </div>
+          {audioKey && <Navigation key={audioKey} token={audioKey} visible={showGps && page==='操縦'} idle={idle} onLog={setGpsLog}
+            rth={{state:rth, compass, idle, armed:visibleControl === 'armed', held:rthHeld, request: type => {
+              if (type === 'stop') stop()
+              else if (operator.current?.readyState === WebSocket.OPEN && operator.current.bufferedAmount === 0)
+                operator.current.send(JSON.stringify({type}))
+            }}}/>}
         </section>
         <section className="dock">
           <div className="instruments">
@@ -517,6 +542,7 @@ function Groundstation() {
                 {recording.phase === 'recording' ? t('録画停止') : recording.phase === 'finishing' ? t('録画を処理中') : t('録画開始')}
               </button>}
             {page === '操縦' && <>
+              {audioKey && <button disabled={rth?.mode === 'live' || rth?.mode === 'preview' || rth?.mode === 'capture'} aria-pressed={showGps} onClick={()=>setShowGps(v=>!v)}>GPS{gpsLog?' ●':''}</button>}
               <button className="secondary expand" title={fullscreen ? t('全画面を終了') : t('全画面')} aria-label={fullscreen ? t('全画面を終了') : t('全画面')}
                 onClick={() => {
                   const request = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
@@ -581,7 +607,13 @@ function Groundstation() {
       {archive && <div hidden={page !== '録画'}><Library token={audioKey} state={archive} idle={idle && page === '録画'} /></div>}
       {page === '設定' && <div className="settings-grid">
         <LanguagePicker />
-        {status?.failsafe ? <FailsafePanel key={JSON.stringify(status.failsafe)} current={status.failsafe}
+        {compass && <CompassPanel key={JSON.stringify([compass.phase,compass.profile])}
+          data={compass} editable={access==='operator' && idle && !saving && rth?.mode!=='capture' && rth?.mode!=='preview'}
+          send={request=>{
+            const socket=operator.current
+            if (socket?.readyState===WebSocket.OPEN) socket.send(JSON.stringify({type:'compass',request}))
+          }}/>}
+        {status?.failsafe ? <FailsafePanel key={JSON.stringify(status.failsafe, Object.keys(status.failsafe).sort())} current={status.failsafe}
           editable={access === 'operator' && idle} save={save} message={message} saving={saving} clear={() => setMessage('')} />
           : <section className="panel"><h2>{t('フェイルセーフ')}</h2><p>{t('設定を取得できません。')}</p></section>}
         <section className="panel">

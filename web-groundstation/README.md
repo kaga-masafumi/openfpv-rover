@@ -123,3 +123,70 @@ The AP's viewers can use these HTTPS endpoints. Verify the server with the stati
 | `GET /api/v1/snapshot.jpg` | Latest assembled JPEG with `Content-Type: image/jpeg`. Returns `503` when there is no frame under 500 ms old. |
 
 Keep host addresses, SSIDs, actual interface identifiers, credentials, keys, certificates, and field-test artifacts in host-local files. Use placeholders in issues, documentation, and deployment examples.
+
+### Field maps
+
+While stopped, open **GPS → OpenStreetMap**. External map access is off by default.
+**Online** requests tiles for the visible area, including when following GPS.
+For offline use, enter decimal latitude, longitude, or leave the field empty to
+use the map center. **Save area** sends one bounding box to Overpass and stores
+a simplified 1 km square in this browser's IndexedDB. Reload the panel and
+check **Show area** before leaving. Saving again replaces the previous area.
+The drive map keeps every valid fix centered. Pan only in the expanded map
+while disarmed. **Follow**, closing the expanded map, or arming restores tracking.
+On fix loss the marker disappears until a fresh fix arrives. The green arrow is magnetic
+heading and the yellow arrow is GPS course. [Field guide (Japanese)](../doc/navigation_ja.md).
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+Use the default grid or a local raster for sensitive locations. Both online
+tile requests and area downloads can reveal the approximate location to their
+respective providers. No public raster tiles are prefetched for offline use.
+
+### Compass calibration
+
+With the operator lease and motors disconnected, select **Settings → Sensor
+calibration**. Rotate the level vehicle by hand away from metal. Cover 12 sectors
+with at least three samples each and 50 total. Aim for 100 samples in 15–30 s.
+Review the result within 120 s and save only after checking the axes. Good or
+Excellent requires a corrected XY radius coefficient of variation at most 10%.
+This measures circularity. Check heading against independent references and test
+motor interference separately. A GPS fix is optional for calibration.
+
+Enter a known **magnetic** heading to calculate mounting yaw. Verify the direction
+of rotation and the forward heading. Enter local declination in tenths of a degree
+(east positive). Blank means unknown. Changes take effect on save, clear the home
+and route, and persist across restarts. The private station file `compass.json`
+holds current and previous settings. Legacy `OPENFPV_COMPASS` and
+`OPENFPV_DECLINATION_DEG` apply only if the file is absent. Legacy calibration
+has no measured quality and cannot authorize live RTH.
+
+The authenticated control WebSocket accepts `{"type":"compass","request":{"action":"start"}}`
+and actions `finish`, `cancel`, `save`, `restore` and `reset` while idle. Save takes
+`candidate`, `yaw_deg`, `invert_y`, nullable `declination` and `verified`.
+Only the station computes corrections and quality. Periodic `tick.compass`
+contains current settings, sensor readiness and rotation progress. The wire
+format for the rover stays unchanged.
+
+### Smart RTH
+
+Experimental, supervised outdoor use only. No obstacle detection or loss-of-link return.
+After acquiring control, open GPS while disarmed. Select **SET HOME** and stay still
+for ten seconds. Drive manually at least 8 m on clear level ground, stop, disarm
+and select **PREVIEW**. Inspect the dashed path, target and proposed steering.
+Preview requires no ARM and cannot drive. Cancel to leave preview. Losing the
+operator socket clears the route. Navigation logging is independent.
+
+Live driving is **off by default**. Only after checking heading, motor interference,
+speed and independent stop on a stand, save the [compass calibration](#compass-calibration), verify mounting,
+enter declination and explicitly set `OPENFPV_RTH=enabled`. Never substitute
+example values for calibration. After preview, cancel, ARM manually and hold RTH
+for two seconds at neutral. Stick input, STOP, an expired fix, missing compass,
+loss of drive acknowledgments or reaching the video cutoff aborts and disarms.
+There is no automatic retry. The PWM cap cannot guarantee ground speed.
+See [test procedure and provisional thresholds](../doc/rth_ja.md).
+
+The operator WebSocket accepts `set_home` and `preview` while idle, and an optional
+`rth_hold` flag on validated input ticks. Use the existing `stop` to cancel.
+Periodic ticks include `rth` mode, eligibility, home distance/bearing and guidance.
+When a route delta arrives, retain the first `offset` points and append `path`.
+Keep these coordinates private. The ESP32 protocol is unchanged.
