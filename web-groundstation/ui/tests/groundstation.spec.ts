@@ -529,6 +529,71 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await expect(arm).toBeDisabled()
 })
 
+test('AI delegation suppresses drive input and a manual stick interrupts with STOP', async ({page}) => {
+  await page.addInitScript(() => {
+    const send = WebSocket.prototype.send
+    WebSocket.prototype.send = function(data) {
+      if (this.url.endsWith('/ws/control')) Object.assign(window, {testOperator: this})
+      send.call(this, data)
+    }
+    let axes = [0, 0, 0, 0]
+    const start = {value: 0, pressed: false}
+    const pad = {buttons: {9: start}, id: 'Handoff test gamepad', connected: true, index: 0, mapping: 'standard', get axes() { return axes }}
+    Object.assign(window, {
+      setTestAxes: (value: number[]) => { axes = value },
+      setStart: (pressed: boolean) => Object.assign(start, {pressed, value: Number(pressed)}),
+    })
+    Object.defineProperty(navigator, 'getGamepads', {value: () => [pad]})
+  })
+  await page.goto(origin)
+  await japanese(page)
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 32
+    canvas.height = 24
+    return canvas.toDataURL('image/jpeg').split(',')[1]
+  })
+  video(Buffer.from(jpeg, 'base64'))
+  await expect(page.getByText('LIVE', {exact: true})).toBeVisible()
+  await login(page)
+  const arm = page.getByRole('button', {name: 'ARM', exact: true})
+  await expect(arm).toBeEnabled()
+  await arm.click()
+  await expect(page.getByText('操縦許可', {exact: true})).toBeVisible()
+
+  const delegate = (lease_ms: number) => page.evaluate(value => new Promise<{result: string}>(resolve => {
+    const socket = (window as unknown as {testOperator: WebSocket}).testOperator
+    const receive = (event: MessageEvent) => {
+      const response = JSON.parse(String(event.data))
+      if (response.type !== 'handoff') return
+      socket.removeEventListener('message', receive)
+      resolve(response)
+    }
+    socket.addEventListener('message', receive)
+    socket.send(JSON.stringify({type: 'delegate_ai', confirmed: true, lease_ms: value}))
+  }), lease_ms)
+  expect((await delegate(900)).result).toBe('delegated')
+  await expect(page.getByText('AI停止専用の委譲中', {exact: true})).toBeVisible()
+  const delegatedAt = messages.length
+  await sleep(180)
+  expect(messages.slice(delegatedAt).some(message => message.startsWith('DRIVE '))).toBe(false)
+
+  const beforeIntervention = messages.length
+  await page.evaluate(() => (window as unknown as {setTestAxes(value: number[]): void}).setTestAxes([0, -0.2, 0, 0]))
+  await expect.poll(() => messages.slice(beforeIntervention).includes('STOP')).toBe(true)
+  await expect.poll(() => page.getByText('AI停止専用の委譲中', {exact: true}).isVisible()).toBe(false)
+  expect(messages.slice(beforeIntervention).some(message => message.startsWith('DRIVE '))).toBe(false)
+
+  await page.evaluate(() => (window as unknown as {setTestAxes(value: number[]): void}).setTestAxes([0, 0, 0, 0]))
+  await expect(arm).toBeEnabled()
+  await arm.click()
+  await expect(page.getByText('操縦許可', {exact: true})).toBeVisible()
+  const beforeExpiry = messages.length
+  expect((await delegate(200)).result).toBe('delegated')
+  await expect.poll(() => messages.slice(beforeExpiry).includes('STOP'), {timeout: 1500}).toBe(true)
+  expect(messages.slice(beforeExpiry).some(message => message.startsWith('ARM? '))).toBe(false)
+})
+
 test('station archive records, plays and downloads over HTTPS', async ({ page }) => {
   test.skip(!testArchive, 'Requires Python GStreamer with VP8 and Opus')
   await page.goto(origin)

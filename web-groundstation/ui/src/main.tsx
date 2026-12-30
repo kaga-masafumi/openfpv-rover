@@ -30,8 +30,9 @@ type Status = {
   pwm: [number, number] | null
   pwm_age_ms: number | null
 }
-type Tick = { compass?: CompassState; rth?: ReturnState; stop_reason: string | null; video_remaining_ms: number | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; stop_ack: number | null }
+type Tick = { compass?: CompassState; rth?: ReturnState; stop_reason: string | null; video_remaining_ms: number | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; authority: 'manual' | 'ai' | 'stopping'; session: number; generation: number; stop_ack: number | null }
 type ControlError = { field_key?: string; type: 'error'; code: 'unauthorized' | 'busy' }
+type HandoffReply = { type: 'handoff'; result: 'delegated' | 'rejected'; authority: 'manual' | 'ai' | 'stopping'; session: number; generation: number }
 
 function websocket(path: string) {
   return new WebSocket('wss://' + location.host + path)
@@ -112,6 +113,7 @@ function Groundstation() {
   const [imageAge, setImageAge] = useState(Infinity)
   const [remaining, setRemaining] = useState<number | null>(null)
   const [control, setControl] = useState<Control>('idle')
+  const [authority, setAuthority] = useState<'manual' | 'ai' | 'stopping'>('manual')
   const fieldKey = useRef('')
   const [field, setField] = useState(location.hash.startsWith('#field='))
   const retryControl = useRef(0)
@@ -353,11 +355,16 @@ function Groundstation() {
       setPassphrase('')
     }
     socket.onmessage = event => {
-      const value = JSON.parse(String(event.data)) as Tick | ControlError | ConfigReply
+      const value = JSON.parse(String(event.data)) as Tick | ControlError | ConfigReply | HandoffReply
       if (value.type === 'configured') {
         setSaving(false)
         setMessage({ saved: '基地局に保存しました。次のARMから適用します。', busy: 'STOP後に保存してください。', invalid: '設定値が範囲外です。', write_error: '保存できません。基地局の保存先を確認してください。' }[value.result])
         setStatus(previous => previous && ({ ...previous, failsafe: value.failsafe }))
+        return
+      }
+      if (value.type === 'handoff') {
+        setAuthority(value.authority)
+        if (value.result === 'rejected') setError('AIへの権限移譲を拒否しました。操縦状態と映像を確認してください。')
         return
       }
       if (value.field_key) {
@@ -381,6 +388,7 @@ function Groundstation() {
       }
       liveControl.current = value.state
       setControl(value.state)
+      setAuthority(value.authority ?? 'manual')
       setRemaining(value.video_remaining_ms ?? null)
       setReply(value.stop_ack !== null && value.stop_ack < 1500 && !active(value.state))
       const pad = padIndex.current === null ? gamepad() : selectedGamepad(padIndex.current)
@@ -396,6 +404,21 @@ function Groundstation() {
       }
       padIndex.current = pad.index
       padId = pad.id
+      if (value.authority === 'stopping') {
+        armButton.reset()
+        pendingArm.current = null
+        return
+      }
+      if (value.authority === 'ai') {
+        const axes = input(pad)
+        if (Math.abs(axes.throttle) > 0.08 || Math.abs(axes.steer) > 0.08 || rthHeld.current) {
+          stopping = true
+          stop('手動介入')
+        }
+        armButton.reset()
+        pendingArm.current = null
+        return
+      }
       if (armButton.stopPressed(pad, active(value.state))) {
         stopping = true
         stop('ゲームパッドで解除')
@@ -448,6 +471,7 @@ function Groundstation() {
         setAccess('viewer')
       }
       setControl('idle')
+      setAuthority('manual')
       setRemaining(null)
       setReply(false)
     }
@@ -602,6 +626,8 @@ function Groundstation() {
         {page === '操縦' && <div className="access">
           {status && !status.control_available ? <p className="hint">{t('ローバーの接続先を設定してください。')}</p> : access === 'operator' ? <>
             {notice && <span role="status">{notice}</span>}
+            {authority === 'ai' && <span role="status">{t('AI停止専用の委譲中')}</span>}
+            {authority === 'stopping' && <span role="status">{t('STOP応答待ち・再ARM無効')}</span>}
             {reply && <span role="status">{t('ローバーから STOP 応答を受信')}</span>}
             {archive?.notice && !archive.name && <span role="status">{t(archive.notice)}</span>}
             {recording.download && <span>{t('録画画面で動画を保存してください')}</span>}
