@@ -2,6 +2,7 @@ mod archive;
 mod audio;
 mod control;
 mod field;
+mod handoff;
 mod navigation;
 mod observer;
 mod settings;

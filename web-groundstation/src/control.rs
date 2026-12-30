@@ -1,3 +1,6 @@
+use crate::handoff::{
+    Action as HandoffAction, Handoff, Owner as HandoffOwner, Proposal as HandoffProposal,
+};
 use crate::navigation::calibration;
 use crate::settings::Failsafe;
 use std::time::Duration;
@@ -62,6 +65,18 @@ enum Client {
         steer: f32,
         arm: bool,
         profile: Option<DriveProfile>,
+    },
+    DelegateAi {
+        confirmed: bool,
+        lease_ms: u64,
+    },
+    AiProposal {
+        id: String,
+        session: u64,
+        generation: u64,
+        action: HandoffAction,
+        frame: u64,
+        expires_in_ms: u64,
     },
     Stop,
 }
@@ -196,6 +211,7 @@ struct Operator {
     last_ack: Option<Instant>,
     sent: std::collections::VecDeque<(u32, Instant)>,
     stop_reason: Option<&'static str>,
+    handoff: Handoff,
 }
 
 // Keep an existing ARM session at zero PWM only while both links are live.
@@ -304,15 +320,22 @@ impl Operator {
 
     // Cancel the old lease before a fresh challenge. Only link failures
     // preserve intent. Explicit STOP and operator loss always discard it.
+    fn recovery_profile(&self) -> Option<DriveProfile> {
+        if self.handoff.owner() == HandoffOwner::Ai {
+            return None;
+        }
+        match self.gate {
+            Gate::Armed { profile, .. } => Some(profile),
+            _ => self.retry,
+        }
+    }
+
     async fn reconnect(&mut self, rover: &Rover, reason: &'static str) {
         if self.rth.live() || !self.settings.auto_rearm {
             self.stop(rover, reason).await;
             return;
         }
-        let retry = match self.gate {
-            Gate::Armed { profile, .. } => Some(profile),
-            _ => self.retry,
-        };
+        let retry = self.recovery_profile();
         let input = self.last_input;
         self.stop(rover, reason).await;
         if retry.is_some() {
@@ -421,6 +444,7 @@ impl Operator {
     }
 
     async fn stop(&mut self, rover: &Rover, reason: &'static str) {
+        self.handoff.request_stop();
         if self.active() {
             self.stop_reason = Some(reason);
             eprintln!("Control STOP: {reason}");
@@ -442,7 +466,9 @@ impl Operator {
     }
 
     fn state(&self) -> ControlState {
-        if self.retry.is_some() {
+        if self.handoff.owner() == HandoffOwner::Stopping {
+            ControlState::Stopping
+        } else if self.retry.is_some() {
             ControlState::Reconnecting
         } else if let Some(hold) = &self.hold {
             if hold.baseline.is_some() {
@@ -504,6 +530,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
         settings: *app.settings.current.lock().unwrap(),
         ..Operator::default()
     };
+    operator.handoff = Handoff::with_session(rand::random());
     let mut ticks = tokio::time::interval(TICK);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tick = 0_u64;
@@ -536,6 +563,9 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                 }
             }
             _ = ticks.tick() => {
+                if operator.handoff.poll_expiry(Instant::now()) {
+                    operator.stop(&app.rover, "AI委譲期限切れ").await;
+                }
                 if let Some(started) = operator.stop {
                     if started.elapsed() >= WATCHDOG_SETTLE {
                         operator.stop = None;
@@ -552,7 +582,8 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                 if live && result.is_err() {operator.stop(&app.rover,"RTH STOP").await;}
                 let mut info = json!({
                     "type":"tick", "tick":tick, "state":operator.state(), "video_hold":operator.hold.is_some(),
-                    "video_remaining_ms":operator.video_remaining(now), "stop_reason":operator.stop_reason, "stop_ack":app.rover.stop_ack.borrow().map(age_ms)
+                    "video_remaining_ms":operator.video_remaining(now), "stop_reason":operator.stop_reason, "stop_ack":app.rover.stop_ack.borrow().map(age_ms),
+                    "authority":operator.handoff.owner(), "session":operator.handoff.session(), "generation":operator.handoff.generation()
                 });
                 if operator.calibration.busy() || tick % 3 == 1 {
                     let (book,ob)={
@@ -596,7 +627,63 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         if operator.rth.poll(&history,Instant::now()).is_ok() {let _=operator.rth.start(false);}
                     }
                     Ok(Some(Client::Stop)) => operator.stop(&app.rover, "ブラウザから停止要求").await,
+                    Ok(Some(Client::DelegateAi { confirmed, lease_ms })) => {
+                        let now = Instant::now();
+                        let fresh_input = !operator.input_expired(now)
+                            && operator.last_input.is_some_and(|(_, frame)| now.duration_since(frame) < ARM_VIDEO_AGE);
+                        let fresh_rover = app.rover.pong.borrow().is_some_and(|pong| pong.elapsed() < Duration::from_secs(3))
+                            && app.rover.fresh_frame().is_some();
+                        let result = operator.handoff.delegate(
+                            now,
+                            confirmed,
+                            matches!(operator.gate, Gate::Armed { .. })
+                                && operator.hold.is_none()
+                                && operator.stop.is_none()
+                                && fresh_input
+                                && operator.link_failure(now).is_none()
+                                && fresh_rover
+                                && !operator.calibration.busy()
+                                && !operator.rth.preview()
+                                && !operator.rth.collecting(),
+                            operator.rth.live() || operator.rth.preview() || operator.rth.collecting(),
+                            Duration::from_millis(lease_ms),
+                        );
+                        let _ = send(&mut socket, json!({
+                            "type":"handoff", "result":if result.is_ok() {"delegated"} else {"rejected"},
+                            "authority":operator.handoff.owner(), "session":operator.handoff.session(), "generation":operator.handoff.generation()
+                        })).await;
+                    }
+                    Ok(Some(Client::AiProposal { id, session, generation, action, frame, expires_in_ms })) => {
+                        let now = Instant::now();
+                        if expires_in_ms > 1000 { continue; }
+                        let Some(observed_at) = app.rover.frame_time(frame) else { continue; };
+                        let proposal = HandoffProposal {
+                            session,
+                            id,
+                            generation,
+                            action,
+                            observed_at,
+                            expires_at: now + Duration::from_millis(expires_in_ms),
+                        };
+                        if operator.handoff.submit(proposal, now).is_ok()
+                            && operator.handoff.take_stop(now)
+                        {
+                            operator.stop(&app.rover, "AI STOP提案").await;
+                        }
+                    }
                     Ok(Some(Client::Input { rth_hold, tick, frame, throttle, steer, arm, profile })) => {
+                        match operator.handoff.owner() {
+                            HandoffOwner::Stopping => continue,
+                            HandoffOwner::Ai => {
+                                if !(-1.0..=1.0).contains(&throttle) || !(-1.0..=1.0).contains(&steer)
+                                    || throttle.abs() > DEADZONE || steer.abs() > DEADZONE || rth_hold
+                                {
+                                    operator.stop(&app.rover, "手動介入").await;
+                                }
+                                continue;
+                            }
+                            HandoffOwner::Manual => {}
+                        }
                         if operator.stop.is_some() && operator.retry.is_none() { continue; }
                         if !(-1.0..=1.0).contains(&throttle) || !(-1.0..=1.0).contains(&steer) {
                             operator.stop(&app.rover, "操作入力が範囲外").await;
@@ -691,6 +778,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                 let Ok(reply) = reply else { break; };
                 if reply.trim() == "OK STOP" && operator.stop.take().is_some() {
                     operator.ticks.clear();
+                    operator.handoff.acknowledge_stop();
                 }
                 let now = Instant::now();
                 if operator.input_expired(now) || operator.link_failure(now).is_some() {continue}
@@ -743,6 +831,54 @@ pub async fn serve(mut socket: WebSocket, app: App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_proposal_protocol_accepts_only_stop_actions() {
+        let stop = r#"{"type":"ai_proposal","id":"p1","session":7,"generation":2,"action":"stop","frame":9,"expires_in_ms":100}"#;
+        assert!(matches!(
+            serde_json::from_str::<Client>(stop),
+            Ok(Client::AiProposal {
+                action: HandoffAction::Stop,
+                ..
+            })
+        ));
+        let motion = r#"{"type":"ai_proposal","id":"p2","session":7,"generation":2,"action":"advance","frame":9,"expires_in_ms":100}"#;
+        assert!(serde_json::from_str::<Client>(motion).is_err());
+    }
+
+    #[test]
+    fn ai_link_failure_never_preserves_auto_rearm_intent() {
+        let now = Instant::now();
+        let profile = DriveProfile {
+            start_pwm: 80,
+            curve: 1.0,
+        };
+        let mut operator = Operator {
+            gate: Gate::Armed {
+                token: "0123456789ABCDEF0123456789ABCDEF".into(),
+                sequence: 1,
+                profile,
+                pwm: (0, 0),
+                updated: now,
+            },
+            ..Operator::default()
+        };
+        operator
+            .handoff
+            .delegate(now, true, true, false, Duration::from_millis(500))
+            .unwrap();
+        assert!(operator.recovery_profile().is_none());
+    }
+
+    #[test]
+    fn stop_without_ack_stays_stopping_even_after_local_timer_state_is_cleared() {
+        let mut operator = Operator::default();
+        operator.handoff.request_stop();
+        assert!(operator.stop.is_none());
+        assert!(matches!(operator.state(), ControlState::Stopping));
+        assert!(operator.handoff.acknowledge_stop());
+        assert!(matches!(operator.state(), ControlState::Idle));
+    }
 
     #[test]
     fn resume_requires_fresh_feedback_and_new_outward_motion() {
