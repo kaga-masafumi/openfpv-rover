@@ -30,7 +30,7 @@
 
 ### 2026-12-31 制御ゲート実装
 
-- 対象版・証拠　`5044071` (`feature/ai-agent`)
+- 対象版・証拠　`5044071` (Rustゲート) と `e4b4ad4` (UI表示・介入試験)
 - 再現　`cargo fmt --check`、`cargo test --locked`、`cargo clippy --locked --all-targets -- -D warnings`。UIは `cd ui && npm run build && npm test -- --workers=1 --grep 'AI delegation suppresses drive input and a manual stick interrupts with STOP'`
 - 実績　Rust全34試験とClippy `-D warnings` 成功。Playwrightの操縦・STOP再ARM、RTH停止、AI STOP委譲・手動介入・期限切れの3試験も成功。委譲条件、1秒期限、STOP提案、接続セッションと世代の照合、古い観測・期限切れ・重複の拒否、STOP後の予約破棄、STOP ACK前の再操作禁止を確認。AI委譲中は画面に状態を表示し、移動入力は送らず非中立のスティックでSTOP。短い委譲期限でもSTOPし、自動再ARMしない。動作提案 `advance` はプロトコルで拒否
 - 未確認　通常UIから明示委譲する操作、Roverとの通信断や遅延を使った故障注入、実機のSTOP応答・物理停止、個別3回以上の低出力試験
