@@ -25,6 +25,8 @@ type Props = {
   heading?: number | null
   map: Raster | null
   idle: boolean
+  observations?: (Position & {id: string; label: string})[]
+  localOnly?: boolean
 }
 
 function Tiles({ cx, cy, w, h, zoom }: { cx: number; cy: number; w: number; h: number; zoom: number }) {
@@ -51,7 +53,7 @@ function Tiles({ cx, cy, w, h, zoom }: { cx: number; cy: number; w: number; h: n
   return <g className="osm-tiles">{tiles}</g>
 }
 
-export function FieldMap({ rth, points, fix, accuracy, course, heading, map, idle }: Props) {
+export function FieldMap({ rth, points, fix, accuracy, course, heading, map, idle, observations = [], localOnly = false }: Props) {
   const { t } = useLanguage()
   const svg = useRef<SVGSVGElement>(null)
   const [size, resize] = useState<[number, number]>([320, 200])
@@ -130,7 +132,7 @@ export function FieldMap({ rth, points, fix, accuracy, course, heading, map, idl
   const [x1, y1] = map ? xy({ lat: map.south, lon: map.east }) : [0, 0]
   const step = 10 ** Math.floor(Math.log10(meters * 85))
   const scale = step / meters
-  const tiles = online && !!target && !map && !tilesFailed
+  const tiles = !localOnly && online && !!target && !map && !tilesFailed
   const offline = region && !tiles && !map ? region : null
   async function update(remove = false) {
     setBusy(true)
@@ -263,6 +265,13 @@ export function FieldMap({ rth, points, fix, accuracy, course, heading, map, idl
             })
             .join(' ')}
         />
+        {observations.map(marker => {
+          const [px, py] = xy(marker)
+          return <g key={marker.id} transform={`translate(${px - 11} ${py - 15})`}>
+            <circle r="9" fill="#136b60" stroke="#9bffec" />
+            <text y="3.5" textAnchor="middle" fontSize="10" fill="white">{marker.label}</text>
+          </g>
+        })}
         {rth?.home && <g className="rth-route">
           <polyline points={rth.path?.slice(0, rth.index == null ? undefined : rth.index + 1).map(p => xy(p).join(',')).join(' ')}
             fill="none" stroke="#ffd381" strokeWidth="3" strokeDasharray="5 4" />
@@ -319,7 +328,7 @@ export function FieldMap({ rth, points, fix, accuracy, course, heading, map, idl
           </a>
         </div>
       )}
-      {idle && !map && (
+      {idle && !map && !localOnly && (
         <details className="map-source">
           <summary>OpenStreetMap · {online ? 'Online' : region ? 'Offline' : t('地図設定')}</summary>
           <p>{t('オンライン表示は閲覧範囲を、保存は指定範囲を外部に送信します。')}</p>

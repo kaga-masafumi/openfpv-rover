@@ -60,6 +60,8 @@ curve, or horizontally to turn in place. Adjust the starting PWM and throttle
 curve while disarmed. Use **STOP** or Escape to stop. Start with the wheels
 raised and follow the [hardware test plan](HARDWARE_TEST_PLAN.md).
 
+[AI agent development plan and hardware checkpoints](doc/ai-agent/README.md) (Japanese, proposed features).
+
 ## Hardware
 
 The six-wheel prototype in the video uses a XIAO ESP32S3 Sense, an L298N driver and six yellow TT gearmotors, three per side.

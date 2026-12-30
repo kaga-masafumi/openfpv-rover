@@ -1,6 +1,8 @@
 import { CompassPanel, type CompassState } from './Compass'
 import type { ReturnState } from './Rth'
 import { Navigation } from './Navigation'
+import { Observer } from './Observer'
+import { Watch } from './Watch'
 import { useLanguage, LanguagePicker, LanguageProvider } from './i18n'
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -16,6 +18,7 @@ type DriveProfile = { start_pwm: number; curve: number }
 type Status = {
   failsafe: Failsafe
   archive?: ArchiveStatus | null
+  observer_available?: boolean
   control_available: boolean
   connected: boolean
   control: Control
@@ -128,7 +131,8 @@ function Groundstation() {
     'openfpv-video-mirror', import.meta.env.VITE_OPENFPV_MIRROR_VIDEO === '1',
   )
   const osdItems = useOsdItems()
-  const [page, setPage] = useState<'操縦' | '録画' | '設定'>('操縦')
+  const [watchOpen, setWatchOpen] = useState(false)
+  const [page, setPage] = useState<'操縦' | '録画' | 'Observer' | '設定'>('操縦')
   const piloting = useRef(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -137,6 +141,7 @@ function Groundstation() {
   const [localMs, setLocalMs] = useState(0)
   const [osd, toggleOsd] = useVideoSetting('openfpv-osd', true)
   const orientation = useRef({ rotated, mirrored })
+  const [observerNav, setObserverNav] = useState<HTMLDivElement | null>(null)
   const [audioKey, setAudioKey] = useState<string>()
   const [compass,setCompass] = useState<CompassState>()
   const calibrating = !!compass && compass.phase !== "idle"
@@ -476,7 +481,7 @@ function Groundstation() {
       <header className="top">
         <div className="identity"><span aria-hidden="true" className="mark"><i /><i /><i /></span><h1>OpenFPV <span>Rover</span></h1></div>
         <nav aria-label={t('基地局')}>
-          {(['操縦', '録画', '設定'] as const).map(name =>
+          {(['操縦', '録画', 'Observer', '設定'] as const).filter(name => name !== 'Observer' || status?.observer_available || page === 'Observer').map(name =>
             <button key={name} aria-current={page === name ? 'page' : undefined}
               disabled={saving || calibrating || (locked && name !== '操縦')}
               title={locked && name !== '操縦' ? t('STOP後に移動できます') : undefined}
@@ -486,6 +491,7 @@ function Groundstation() {
                 armButton.reset()
                 pendingArm.current = null
                 setMessage('')
+                setWatchOpen(false)
                 setPage(name)
                 window.scrollTo(0, 0)
               }}>{t(name)}</button>)}
@@ -495,7 +501,7 @@ function Groundstation() {
           <span className={'status ' + (status?.connected ? 'good' : '')}><i />{status?.connected ? t('ローバー接続中') : t('ローバー未接続')}</span>
         </div>
       </header>
-      <div className="console" hidden={page === '設定'}>
+      <div className="console" hidden={page === '設定' || page === 'Observer'}>
         <section className="feed" aria-label={t('FPV 映像')}>
           <div className={'viewport ' + (videoFresh ? 'live' : '')}>
             <canvas className={(rotated ? 'rotated ' : '') + (mirrored ? 'mirrored' : '')} ref={canvas} width={640} height={480} />
@@ -511,7 +517,7 @@ function Groundstation() {
             {visibleControl === 'ready' && <strong className="video-hold">{t('READY ・ スティックを新たに倒すと発進')}</strong>}
             {!videoFresh && <div className="waiting"><p>{Number.isFinite(imageAge) ? t('映像が途切れました') : t('ローバーからの映像を待っています')}</p></div>}
           </div>
-          {audioKey && <Navigation key={audioKey} token={audioKey} visible={showGps && page==='操縦'} idle={idle} onLog={setGpsLog}
+          {audioKey && <Navigation key={audioKey} token={audioKey} observerTarget={page === 'Observer' ? observerNav : null} visible={showGps && page==='操縦'} idle={idle} onLog={setGpsLog}
             rth={{state:rth, compass, idle, armed:visibleControl === 'armed', held:rthHeld, request: type => {
               if (type === 'stop') stop()
               else if (operator.current?.readyState === WebSocket.OPEN && operator.current.bufferedAmount === 0)
@@ -542,7 +548,16 @@ function Groundstation() {
                 {recording.phase === 'recording' ? t('録画停止') : recording.phase === 'finishing' ? t('録画を処理中') : t('録画開始')}
               </button>}
             {page === '操縦' && <>
-              {audioKey && <button disabled={rth?.mode === 'live' || rth?.mode === 'preview' || rth?.mode === 'capture'} aria-pressed={showGps} onClick={()=>setShowGps(v=>!v)}>GPS{gpsLog?' ●':''}</button>}
+              <button className="gps-toggle" aria-label="GPS"
+                disabled={rth?.mode === 'live' || rth?.mode === 'preview' || rth?.mode === 'capture'}
+                aria-pressed={!!audioKey && showGps}
+                onClick={() => setShowGps(v => !v)}>
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" />
+                  <path d="M12 0v4m0 16v4M0 12h4m16 0h4" />
+                </svg>
+                GPS{gpsLog?' ●':''}
+              </button>
               <button className="secondary expand" title={fullscreen ? t('全画面を終了') : t('全画面')} aria-label={fullscreen ? t('全画面を終了') : t('全画面')}
                 onClick={() => {
                   const request = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
@@ -601,10 +616,22 @@ function Groundstation() {
                 <button className="secondary" disabled={access === 'connecting' || !status?.control_available}>{t('操縦権を取得')}</button>
               </form>
             )}
+          {showGps && !audioKey && <span role="status">{t('GPSを表示するには操縦権を取得してください。')}</span>}
           {error && <p className="error" role="alert">{t(error)}</p>}
         </div>}
       </div>
       {archive && <div hidden={page !== '録画'}><Library token={audioKey} state={archive} idle={idle && page === '録画'} /></div>}
+      {page === 'Observer' && <>
+        <div className="observer-mode" role="group" aria-label="Observer">
+          <button className="secondary" type="button" aria-pressed={!watchOpen} onClick={() => setWatchOpen(false)}>{t('一問一答')}</button>
+          <button className="secondary" type="button" aria-pressed={watchOpen} onClick={() => setWatchOpen(true)}>{t('監視')}</button>
+        </div>
+        {watchOpen
+          ? <Watch token={audioKey} navRef={setObserverNav} rotated={rotated} mirrored={mirrored}
+              ready={idle && videoFresh && status?.observer_available === true && status.connected} />
+          : <Observer key={audioKey} token={audioKey} navRef={setObserverNav}
+              idle={idle && status?.observer_available === true} rotated={rotated} mirrored={mirrored} />}
+      </>}
       {page === '設定' && <div className="settings-grid">
         <LanguagePicker />
         {compass && <CompassPanel key={JSON.stringify([compass.phase,compass.profile])}

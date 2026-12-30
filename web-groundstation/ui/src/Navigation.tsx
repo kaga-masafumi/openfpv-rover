@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { Rth, type ReturnProps } from './Rth'
 import { FieldMap } from './FieldMap'
 import { useEffect, useState } from 'react'
@@ -58,17 +59,21 @@ const num = (v: Maybe | undefined, digits = 1, unit = '') => (v == null ? '—' 
 export function Navigation({
   token,
   visible,
+  observerTarget,
   idle,
   onLog,
   rth,
 }: {
   token: string
   visible: boolean
+  observerTarget: HTMLDivElement | null
   idle: boolean
   rth: ReturnProps
   onLog: (value: boolean) => void
 }) {
   const { t } = useLanguage()
+  const [mapOpen, setMapOpen] = useState(false)
+  useEffect(() => { if (!observerTarget) setMapOpen(false) }, [observerTarget])
   const [data, setData] = useState<Snapshot>()
   const [points, setPoints] = useState<Point[]>([])
   const [files, setFiles] = useState<string[]>([])
@@ -79,6 +84,7 @@ export function Navigation({
   const [pending, setPending] = useState(false)
   const headers = { 'x-openfpv-operator': token }
   const recording = data?.recording
+  const watching = visible || !!observerTarget
   useEffect(
     () => () => {
       if (map) URL.revokeObjectURL(map.url)
@@ -86,7 +92,7 @@ export function Navigation({
     [map],
   )
   useEffect(() => {
-    if (!visible && !recording) return
+    if (!watching && !recording) return
     const abort = new AbortController()
     let next = 0,
       expiry = 0,
@@ -189,7 +195,7 @@ export function Navigation({
       } catch {
         if (!abort.signal.aborted) clear()
       }
-      if (!abort.signal.aborted) next = window.setTimeout(poll, visible ? 180 : 900)
+      if (!abort.signal.aborted) next = window.setTimeout(poll, watching ? 180 : 900)
     }
     void poll()
     return () => {
@@ -200,7 +206,7 @@ export function Navigation({
       window.clearTimeout(diagExpiry)
       window.clearTimeout(gpsExpiry)
     }
-  }, [token, visible, !!recording, onLog])
+  }, [token, watching, !!recording, onLog])
   useEffect(() => {
     if (!visible) return
     const c = new AbortController()
@@ -249,7 +255,7 @@ export function Navigation({
     setMapError(false)
     setMap({ url: URL.createObjectURL(file), north, west, south, east })
   }
-  if (!visible) return null
+  if (!watching) return null
   const s = data?.sample,
     g = s?.gps
   const fix = !s
@@ -261,16 +267,7 @@ export function Navigation({
         : g.fix_valid
           ? t('測位有効')
           : t('未測位')
-  return (
-    <aside className="nav-panel">
-      <div className="nav-row">
-        <b>GPS</b>
-        <strong className={g?.fix_valid ? 'valid' : ''}>{fix}</strong>
-        <span>
-          SV {g?.satellites ?? s?.diag?.sv ?? '—'} · PVT {num(s?.pvt_hz, 1, ' Hz')}
-        </span>
-      </div>
-      <Rth {...rth} />
+  const mapView = (<>
       <FieldMap
         rth={rth.state}
         points={points}
@@ -288,6 +285,38 @@ export function Navigation({
       <div className="nav-coord">
         {num(g?.lat_deg, 7)} , {num(g?.lon_deg, 7)}
       </div>
+  </>)
+  if (observerTarget) {
+    return createPortal(
+      <aside className="observer-nav" aria-label="GPS">
+        <div className="observer-meta">
+          <strong className={g?.fix_valid ? 'valid' : ''}>GPS · {fix}</strong>
+          <span>SV {g?.satellites ?? s?.diag?.sv ?? '—'}{recording && ' · LOG ●'}</span>
+        </div>
+        <div className="observer-meta">
+          <span>{t('推定精度')} H {num(g?.fix_valid ? g.horizontal_accuracy_m : null, 1, ' m')}</span>
+          <span>{t('磁気方位（水平）')} {num(s?.magnetic_deg, 1, '°')}</span>
+        </div>
+        <details className="observer-map" onToggle={e => setMapOpen(e.currentTarget.open)}>
+          <summary>{t('地図と現在地')}</summary>
+          {mapOpen && mapView}
+        </details>
+        <small>{t('現在の測位情報は画像と一緒に送信されません。')}</small>
+      </aside>,
+      observerTarget,
+    )
+  }
+  return (
+    <aside className="nav-panel">
+      <div className="nav-row">
+        <b>GPS</b>
+        <strong className={g?.fix_valid ? 'valid' : ''}>{fix}</strong>
+        <span>
+          SV {g?.satellites ?? s?.diag?.sv ?? '—'} · PVT {num(s?.pvt_hz, 1, ' Hz')}
+        </span>
+      </div>
+      <Rth {...rth} />
+      {mapView}
       <div className="nav-row">
         <span>{t('対地速度')}</span>
         <strong>{num(g?.speed_mps, 2, ' m/s')}</strong>

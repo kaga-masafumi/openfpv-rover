@@ -201,6 +201,7 @@ pub struct History {
     calibration_fault: u64,
     last_moving: Option<Instant>,
     latest: Option<(Sample, Instant)>,
+    previous_sample: Option<(Sample, Instant)>,
     previous: VecDeque<u32>,
     rates: VecDeque<(u64, u32)>,
     reception: VecDeque<(u64, u32)>,
@@ -341,8 +342,25 @@ impl History {
             self.failed = true;
             self.log = None;
         }
-        self.latest = Some((s, now));
+        self.previous_sample = self.latest.replace((s, now));
     }
+    pub(crate) fn observation_fix(&self, frame_time: Instant) -> Option<(f64, f64)> {
+        let (sample, received) = [&self.latest, &self.previous_sample]
+            .into_iter()
+            .flatten()
+            .find(|(_, received)| *received <= frame_time)?;
+        let age = frame_time.duration_since(*received).as_millis() as u64;
+        if age >= LINK_TTL {
+            return None;
+        }
+        let mut sample = sample.clone();
+        sample.expire(age);
+        sample
+            .gps
+            .fix_valid
+            .then_some((sample.gps.lat_deg?, sample.gps.lon_deg?))
+    }
+
     fn current(&self, now: Instant) -> Option<(Sample, u64)> {
         let (s, t) = self.latest.as_ref()?;
         let age = now.duration_since(*t).as_millis() as u64;
@@ -647,6 +665,25 @@ mod tests {
         assert!(gps.connected && !gps.fix_valid);
         assert_eq!(gps.satellites, Some(0));
         assert!(gps.lat_deg.is_none() && gps.lon_deg.is_none() && gps.speed_mps.is_none());
+    }
+
+    #[test]
+    fn observation_uses_fresh_fix_at_frame_time() {
+        let mut h = history();
+        let t = Instant::now();
+        h.push(packet(1), t);
+        let mut next = packet(2);
+        next.pvt.as_mut().unwrap().ok = false;
+        h.push(next, t + Duration::from_millis(100));
+        assert_eq!(
+            h.observation_fix(t + Duration::from_millis(50)).unwrap().1,
+            -25.
+        );
+        assert!(h.observation_fix(t - Duration::from_millis(1)).is_none());
+        assert!(h.observation_fix(t + Duration::from_millis(100)).is_none());
+        let mut fresh = history();
+        fresh.push(packet(1), t);
+        assert!(fresh.observation_fix(t + Duration::from_secs(2)).is_none());
     }
 
     #[test]

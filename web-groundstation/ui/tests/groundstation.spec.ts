@@ -13,6 +13,7 @@ const passphrase = 'test-only-operator-passphrase'
 const root = resolve(process.cwd(), '..')
 
 const testArchive = process.env.OPENFPV_TEST_ARCHIVE === '1'
+const testObserver = process.env.OPENFPV_TEST_OBSERVER === '1'
 let scratch: string
 let app: ChildProcess
 let udp: Socket
@@ -69,9 +70,53 @@ test.beforeAll(async () => {
     binary = join(scratch, 'station')
     copyFileSync(join(root, 'deploy/record.py'), join(scratch, 'record.py'))
   }
+  const mockCodex = join(scratch, 'mock-codex')
+  if (testObserver) {
+    writeFileSync(mockCodex, `#!/usr/bin/python3
+import json, sys
+from PIL import Image
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    method = req['method']
+    result = {
+        'initialize': {},
+        'account/read': {'account': {'type': 'chatgpt'}},
+        'thread/start': {'thread': {'id': 'mock-thread'}},
+        'turn/start': {'turn': {'id': 'mock-turn'}},
+    }[method]
+    if method == 'turn/start':
+        text, img = req['params']['input']
+        watch = 'matched' in req['params']['outputSchema']['required']
+        assert '青いボールはどこ？' in text['text'] or '鉢植えの観葉植物' in text['text'] or '鉢植えが見えたら記録' in text['text']
+        assert '12.3456789' not in text['text'] and '123456789' not in text['text']
+        assert 'language ja' in text['text']
+        with Image.open(img['path']) as photo:
+            if watch:
+                assert photo.size == (160, 120), photo.size
+            else:
+                left, right = photo.getpixel((16, 16)), photo.getpixel((48, 16))
+                assert left[0] > 200 and right[2] > 200
+    print(json.dumps({'id': req['id'], 'result': result}), flush=True)
+    if method == 'turn/start':
+        params = {'threadId': 'mock-thread', 'turnId': 'mock-turn'}
+        answer = {'answer': '右奥に見えます'}
+        if watch:
+            answer['matched'] = True
+        item = {'type': 'agentMessage', 'text': json.dumps(answer)}
+        print(json.dumps({'method': 'item/completed', 'params': {**params, 'item': item}}), flush=True)
+        turn = {'id': 'mock-turn', 'status': 'completed'}
+        print(json.dumps({'method': 'turn/completed', 'params': {**params, 'turn': turn}}), flush=True)
+`, { mode: 0o700 })
+  }
   app = spawn(binary, [], {
     env: {
       ...process.env,
+      ...(testObserver ? {
+        OPENFPV_OBSERVER_WORKER: join(root, '../tools/ai-agent/observer_worker.py'), OPENFPV_OBSERVER_CODEX: mockCodex,
+        OPENFPV_OBSERVER_PROFILE: scratch,
+      } : {}),
       OPENFPV_RTH: process.env.TEST_RTH_LIVE === '1' ? 'enabled' : '', OPENFPV_DECLINATION_DEG: '0', OPENFPV_COMPASS: '{"calibration":[0,0,1,1]}',
       OPENFPV_STATE_DIR: scratch, ...(testArchive ? { OPENFPV_RECORDINGS: scratch } : {}), OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
       OPENFPV_TLS_CERT: cert, OPENFPV_TLS_KEY: key, OPENFPV_PASSPHRASE_FILE: password,
@@ -95,16 +140,23 @@ test.afterAll(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true })
 })
 
+let videoId = 0
 function video(jpeg: Buffer) {
   clearInterval(stream)
-  const frame = Buffer.alloc(16 + jpeg.length)
-  frame.writeUInt16LE(1, 4)
-  frame.writeUInt16LE(jpeg.length, 6)
-  jpeg.copy(frame, 16)
-  let id = 0
+  const chunkSize = 1400
+  const count = Math.ceil(jpeg.length / chunkSize)
   stream = setInterval(() => {
-    frame.writeUInt16LE(id++ & 0xffff)
-    udp.send(frame, 5000, address)
+    const id = videoId++ & 0xffff
+    for (let index = 0; index < count; index++) {
+      const chunk = jpeg.subarray(index * chunkSize, (index + 1) * chunkSize)
+      const frame = Buffer.alloc(16 + chunk.length)
+      frame.writeUInt16LE(id, 0)
+      frame.writeUInt16LE(index, 2)
+      frame.writeUInt16LE(count, 4)
+      frame.writeUInt16LE(chunk.length, 6)
+      chunk.copy(frame, 16)
+      udp.send(frame, 5000, address)
+    }
     udp.send('RSSI -47\nSPD L=0 R=0\n', 8890, address)
   }, 50)
 }
@@ -134,27 +186,27 @@ test('English default, offline translations and per-browser persistence', async 
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
   await expect(page.getByLabel('Operator passphrase')).toBeVisible()
   const tabs = page.locator('nav button')
-  await tabs.nth(2).click()
+  await tabs.last().click()
   for (const [code, name] of Object.entries({
     ja: '設定', 'zh-CN': '设置', ko: '설정', es: 'Ajustes', fr: 'Réglages',
     de: 'Einstellungen', 'pt-BR': 'Configurações', en: 'Settings',
   })) {
     await page.locator('.language select').selectOption(code)
     await expect(page.locator('html')).toHaveAttribute('lang', code)
-    await expect(tabs.nth(2)).toHaveText(name)
-    for (const index of [2,1,0]) {
+    await expect(tabs.last()).toHaveText(name)
+    for (const index of (testObserver ? [3,2,1,0] : [2,1,0])) {
       await tabs.nth(index).click()
       if (!['ja','zh-CN'].includes(code)) expect((await page.locator('main').innerText()).replace('日本語','').replace('简体中文','')).not.toMatch(/[ぁ-龯]/)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     }
-    await tabs.nth(2).click()
+    await tabs.last().click()
   }
   await page.locator('.language select').selectOption('fr')
   await page.reload()
-  await expect(tabs.nth(2)).toHaveText('Réglages')
+  await expect(tabs.last()).toHaveText('Réglages')
   await page.evaluate(() => localStorage.setItem('openfpv-language', 'unsupported'))
   await page.reload()
-  await expect(tabs.nth(2)).toHaveText('Settings')
+  await expect(tabs.last()).toHaveText('Settings')
 })
 
 test('shows live data, grants one operator, and stops before rearming', async ({ page, context }) => {
@@ -909,4 +961,313 @@ test('compass calibration without GPS blocks ARM, previews and restores station 
     await page.setViewportSize({width:390,height:844})
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
   } finally {clearInterval(timer); clearInterval(stream)}
+})
+
+
+test('Observer previews one frame and displays its answer without sending drive commands', async ({page}) => {
+  test.skip(!testObserver)
+  await page.addInitScript(() => localStorage.setItem('openfpv-video-rotation', '180'))
+  await page.goto(origin)
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 64
+    canvas.height = 32
+    const context = canvas.getContext('2d')!
+    context.fillStyle = 'blue'
+    context.fillRect(0, 0, 32, 32)
+    context.fillStyle = 'red'
+    context.fillRect(32, 0, 32, 32)
+    return canvas.toDataURL('image/jpeg').split(',')[1]
+  })
+  video(Buffer.from(jpeg, 'base64'))
+  await japanese(page)
+  await page.getByRole('button', {name: 'Observer', exact: true}).click()
+  await expect(page.getByRole('button', {name: '最新画像を取得'})).toBeDisabled()
+  await page.getByRole('button', {name: '操縦', exact: true}).click()
+  const denied = await page.request.post(origin + '/api/v1/observer/capture', {
+    headers: { Origin: origin }, data: { rotated: false, mirrored: false },
+  })
+  expect(denied.status()).toBe(403)
+  await login(page)
+  await page.getByRole('button', {name: 'Observer', exact: true}).click()
+  const first = messages.length
+  await page.getByRole('button', {name: '最新画像を取得'}).click()
+  const preview = page.getByRole('img', {name: '送信するカメラ画像'})
+  await expect(preview).toBeVisible()
+  await expect(preview).toHaveCSS('transform', videoTransform(true, false))
+  await page.getByLabel('画像についての質問').fill('青いボールはどこ？')
+  const ask = page.getByRole('button', {name: 'この画像で質問する'})
+  const submission = page.waitForRequest(origin + '/api/v1/observer/ask')
+  await ask.click()
+  await expect(page.locator('.observer-answer')).toContainText('右奥に見えます')
+  await expect(page.locator('.observer-answer')).toContainText(/質問送信から回答受信まで [0-9.]+ 秒/)
+  await expect(ask).toBeDisabled()
+  const sent = await submission
+  const replay = await page.request.post(sent.url(), {
+    headers: { Origin: origin, 'X-OpenFPV-Operator': sent.headers()['x-openfpv-operator'] },
+    data: sent.postDataJSON(),
+  })
+  expect(replay.status()).toBe(410)
+  expect(messages.slice(first).some(message => /^(ARM|DRIVE)/.test(message))).toBe(false)
+})
+
+test('Observer expires previews, discards cancelled replies and clears stale frames', async ({page}) => {
+  test.skip(!testObserver)
+  test.setTimeout(55_000)
+  await page.goto(origin)
+  await japanese(page)
+  await login(page)
+  await page.getByRole('button', {name: 'Observer', exact: true}).click()
+  const first = messages.length
+  const image = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg').split(',')[1])
+  video(Buffer.from(image, 'base64'))
+  const capture = page.getByRole('button', {name: '最新画像を取得'})
+  const ask = page.getByRole('button', {name: 'この画像で質問する'})
+  const preview = page.getByRole('img', {name: '送信するカメラ画像'})
+  await capture.click()
+  await expect(page.getByText(/ブラウザ受信/)).toBeVisible()
+  await expect(page.getByText(/送信期限まで約/)).toBeVisible()
+  await page.getByLabel('画像についての質問').fill('試験')
+  await expect(ask).toBeEnabled()
+  await expect(page.getByText(/画像の期限が切れました/)).toBeVisible({timeout: 33000})
+  await expect(ask).toBeDisabled()
+  await capture.click()
+  await expect(ask).toBeEnabled()
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/observer/ask', async route => {
+    await wait
+    await route.fulfill({json: {answer: '古い回答'}})
+  })
+  await ask.click()
+  await page.getByRole('button', {name: '回答待ちを取り消す'}).click()
+  await expect(page.getByText(/回答待ちを取り消しました/)).toBeVisible()
+  await expect(ask).toBeDisabled()
+  release()
+  await capture.click()
+  await expect(ask).toBeEnabled()
+  await expect(page.locator('.observer-answer')).toHaveCount(0)
+  clearInterval(stream)
+  await sleep(700)
+  await capture.click()
+  await expect(page.getByText('新しい映像がありません。')).toBeVisible()
+  await expect(preview).toHaveCount(0)
+  expect(messages.slice(first).some(message => /^(ARM|DRIVE)/.test(message))).toBe(false)
+})
+
+test('Observer keeps GPS live during a plant question and omits telemetry from the request', async ({page}) => {
+  test.skip(!testObserver)
+  await page.setViewportSize({width: 390, height: 844})
+  await page.addInitScript(() => localStorage.setItem('openfpv-video-rotation', '180'))
+  await page.goto(origin)
+  await japanese(page)
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 64
+    canvas.height = 32
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = 'blue'
+    ctx.fillRect(0, 0, 32, 32)
+    ctx.fillStyle = 'red'
+    ctx.fillRect(32, 0, 32, 32)
+    return canvas.toDataURL('image/jpeg').split(',')[1]
+  })
+  video(Buffer.from(jpeg, 'base64'))
+  await login(page)
+  await page.getByRole('button', {name: 'Observer', exact: true}).click()
+  const panel = page.locator('.observer-nav')
+  let seq = 0, fix = false, satellites = 8
+  const first = messages.length
+  const feed = setInterval(() => {
+    const ms = ++seq * 100
+    udp.send('NAV1 ' + JSON.stringify({
+      boot: 301, seq, ms, uart:true, rx:ms, bytes:seq*100, ubx:seq, bad:0, message:263, count:seq,
+      pvt:{ms,tow:ms,type:3,ok:fix,sv:satellites,lat:123456789,lon:100000000,msl:0,speed:0,
+        course:0,hacc:1400,vacc:2000,utc:[2026,1,1,0,0,0],valid:7},
+      mag:'ok',mag_ms:ms,xyz:[0,-10,100],pwm:[0,0],
+    }),8890,address)
+  },100)
+  try {
+    await expect(panel).toContainText('未測位')
+    await page.getByRole('button', {name:'最新画像を取得'}).click()
+    await page.getByRole('button', {name:'観葉植物の質問例'}).click()
+    await expect(page.getByLabel('画像についての質問')).toHaveValue(/鉢の中心/)
+    fix = true
+    await expect(panel).toContainText('測位有効')
+    await expect(panel).toContainText('1.4 m')
+    // The compass calibration test can leave a calibrated heading in this station.
+    const nav = await page.waitForResponse(origin + '/api/v1/navigation')
+    const heading = (await nav.json()).sample.magnetic_deg
+    expect(Number.isFinite(heading)).toBe(true)
+    await expect(panel).toContainText(heading.toFixed(1) + '°')
+    await expect(panel).not.toContainText('12.3456789')
+    const details = panel.getByText('地図と現在地', {exact:true})
+    await details.click()
+    await expect(panel.locator('.nav-coord')).toContainText('12.3456789')
+    await expect(panel.locator('.field-map')).toBeVisible()
+    await details.click()
+    await expect(panel.locator('.field-map')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    const sent = page.waitForRequest(origin + '/api/v1/observer/ask')
+    await page.getByRole('button', {name:'この画像で質問する'}).click()
+    expect(Object.keys((await sent).postDataJSON()).sort()).toEqual(['id','language','question'])
+    await expect(page.locator('.observer-answer')).toContainText('右奥に見えます')
+    satellites = 11
+    await expect(panel).toContainText('SV 11')
+    clearInterval(feed)
+    await expect(panel).toContainText('受信なし')
+    await expect(panel).not.toContainText('1.4 m')
+    await expect(panel).not.toContainText('°')
+    await expect(page.locator('.observer-answer')).toBeVisible()
+    expect(messages.slice(first).some(message => /^(ARM|DRIVE)/.test(message))).toBe(false)
+  } finally { clearInterval(feed); clearInterval(stream) }
+})
+
+test('GPS stays visible before login and Japanese IME composition works before capture', async ({page}) => {
+  test.skip(!testObserver)
+  await page.setViewportSize({width:1366,height:768})
+  await page.goto(origin)
+  await japanese(page)
+  const gps = page.getByRole('button', {name:'GPS',exact:true})
+  await expect(gps).toBeInViewport({ratio:1})
+  await gps.click()
+  await expect(page.getByText('GPSを表示するには操縦権を取得してください。')).toBeVisible()
+  await expect(page.locator('.nav-panel')).toHaveCount(0)
+  await login(page)
+  await expect(page.locator('.nav-panel')).toBeInViewport()
+  await expect(page.getByRole('button', {name:'STOP',exact:true})).toBeInViewport({ratio:1})
+  await gps.click()
+  await page.getByRole('button', {name:'Observer',exact:true}).click()
+  const input = page.getByLabel('画像についての質問')
+  await expect(input).toBeInViewport({ratio:1})
+  const session = await page.context().newCDPSession(page)
+  const requests: string[] = []
+  page.on('request', r => { if (r.url().includes('/observer/')) requests.push(r.url()) })
+  await input.focus()
+  await session.send('Input.imeSetComposition', {text:'にほんご', selectionStart:4, selectionEnd:4})
+  await session.send('Input.insertText', {text:'日本語'})
+  await expect(input).toHaveValue('日本語')
+  await page.keyboard.press('Enter')
+  await expect(input).toHaveValue('日本語\n')
+  await expect(page.getByRole('button', {name:'この画像で質問する'})).toBeDisabled()
+  expect(requests).toEqual([])
+})
+
+test('Watch requires consent, respects its budget and records a local finding', async ({page}) => {
+  test.skip(!testObserver)
+  await page.goto(origin)
+  await japanese(page)
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 240
+    return canvas.toDataURL('image/jpeg').split(',')[1]
+  })
+  video(Buffer.from(jpeg, 'base64'))
+  await login(page)
+  await page.getByRole('button', {name:'Observer', exact:true}).click()
+  await page.getByRole('button', {name:'監視', exact:true}).click()
+  let seq = 0
+  const push = () => {
+    const ms = ++seq * 100
+    udp.send('NAV1 ' + JSON.stringify({
+      boot: 404, seq, ms, uart:true, rx:ms, bytes:seq*100, ubx:seq, bad:0, message:263, count:seq,
+      pvt:{ms,tow:ms,type:3,ok:true,sv:9,lat:123456789,lon:100000000,msl:0,speed:0,
+        course:0,hacc:1400,vacc:2000,utc:[2026,1,1,0,0,0],valid:7},
+      mag:'ok',mag_ms:ms,xyz:[0,-10,100],pwm:[0,0],
+    }),8890,address)
+  }
+  const feed = setInterval(push, 200)
+  const asks: Record<string, unknown>[] = []
+  page.on('request', request => {
+    if (request.url().endsWith('/observer/ask')) asks.push(request.postDataJSON())
+  })
+  const first = messages.length
+  try {
+    await expect(page.locator('.observer-nav')).toContainText('測位有効')
+    await page.getByLabel('観察条件').fill('鉢植えが見えたら記録')
+    await page.getByLabel('送信画像のサイズ').selectOption('120')
+    await page.getByLabel('最大照会回数').selectOption('1')
+    const start = page.getByRole('button', {name:'監視開始', exact:true})
+    await expect(start).toBeDisabled()
+    expect(asks).toHaveLength(0)
+    await page.getByRole('checkbox', {name:/静止画と条件/}).check()
+    await start.click()
+    await expect(page.getByText('監視の上限に達しました。')).toBeVisible()
+    const card = page.locator('.watch-entry')
+    await expect(card).toContainText('条件に一致')
+    await expect(page.locator('.watch-match')).toContainText('右奥に見えます')
+    await expect(card).toContainText('12.345679, 10.000000')
+    await expect(card.locator('img')).toBeVisible()
+    await page.getByText('発見地点の地図').click()
+    await expect(page.locator('.field-map')).toBeVisible()
+    expect(asks).toHaveLength(1)
+    expect(Object.keys(asks[0]!).sort()).toEqual(['id','language','question','watch_height'])
+    expect(asks[0]!.watch_height).toBe(120)
+    expect(messages.slice(first).some(message => /^(ARM|DRIVE)/.test(message))).toBe(false)
+    await page.reload()
+    await page.getByRole('button', {name:'Observer', exact:true}).click()
+    await page.getByRole('button', {name:'監視', exact:true}).click()
+    await expect(card).toContainText('右奥に見えます')
+    expect(asks).toHaveLength(1)
+  } finally { clearInterval(feed); clearInterval(stream) }
+})
+
+test('Watch skips duplicate scenes, reacts to change and pauses when video stops', async ({page}) => {
+  test.skip(!testObserver)
+  await page.goto(origin)
+  await japanese(page)
+  test.setTimeout(65_000)
+  async function scene(change: boolean) {
+    const jpeg = await page.evaluate(change => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 320
+      canvas.height = 240
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, 320, 240)
+      if (change) {
+        ctx.fillStyle = 'black'
+        ctx.fillRect(0, 0, 160, 240)
+      }
+      return canvas.toDataURL('image/jpeg').split(',')[1]
+    }, change)
+    video(Buffer.from(jpeg, 'base64'))
+  }
+  await scene(false)
+  await login(page)
+  await page.getByRole('button', {name:'Observer', exact:true}).click()
+  await page.getByRole('button', {name:'監視', exact:true}).click()
+  await page.getByLabel('観察条件').fill('鉢植えが見えたら記録')
+  await page.getByLabel('送信画像のサイズ').selectOption('120')
+  await page.getByRole('checkbox', {name:/静止画と条件/}).check()
+  const count = page.locator('.watch-entry')
+  let attempts = 0
+  page.on('request', request => {
+    if (request.url().endsWith('/observer/ask')) attempts++
+  })
+  const sample = () => page.waitForResponse(r => r.url().endsWith('/observer/capture') && r.ok())
+  try {
+    await page.getByRole('button', {name:'監視開始', exact:true}).click()
+    await expect(count).toHaveCount(1)
+    await sleep(31_000)
+    await sample()
+    await expect(page.getByText('映像の変化を確認中です。')).toBeVisible()
+    expect(attempts).toBe(1)
+    await scene(true)
+    await sleep(250)
+    await sample()
+    await sample()
+    await expect(count).toHaveCount(2)
+    clearInterval(stream)
+    await sleep(650)
+    await expect(page.getByRole('button', {name:'監視を再開'})).toBeVisible({timeout:7000})
+    await scene(true)
+    await expect(page.getByRole('button', {name:'監視を再開'})).toBeEnabled()
+    expect(attempts).toBe(2)
+    await page.getByRole('button', {name:'監視終了'}).click()
+    await expect(page.getByText('監視を終了しました。')).toBeVisible()
+    await sleep(2500)
+    expect(attempts).toBe(2)
+  } finally { clearInterval(stream) }
 })

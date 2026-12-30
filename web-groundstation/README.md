@@ -190,3 +190,49 @@ The operator WebSocket accepts `set_home` and `preview` while idle, and an optio
 Periodic ticks include `rth` mode, eligibility, home distance/bearing and guidance.
 When a route delta arrives, retain the first `offset` points and append `path`.
 Keep these coordinates private. The ESP32 protocol is unchanged.
+
+
+## Observer
+
+The Observer tab takes an operator-approved still image and sends it with one question to the configured Codex App Server. The station requires an idle rover control state. A preview expires after 30 seconds and can be sent once. The browser shows the image alongside its answer. It records the time the browser received the preview and measures elapsed time from submitting the question to receiving the reply. The countdown starts at the capture request and reserves 500 ms for the age of the source frame. The station enforces the final expiry. Starting another capture clears the previous image, including when the camera is offline.
+
+When an operator opens Observer, the existing navigation poll continues to supply live fix status, satellite count, estimated horizontal accuracy and magnetic heading. These readings describe the current rover state and can change after capture. Missing GPS does not block an image question. The app does not append navigation telemetry to the model request. Keep private details out of the question and the image itself.
+
+For a stationary plant trial, take a preview and select the potted plant example with an empty question field. The example only fills in the question. Check the image and edit the question before submitting. Use the center of the pot as the reference for left, center and right, then repeat with the plant out of view.
+
+**Cancel waiting** stops the browser from displaying a late reply. It cannot recall an image already submitted. Capture a new preview to ask again.
+
+### Watch a stationary scene
+
+In Observer, select **Watch**, enter a condition such as “Record when the potted
+plant is visible,” choose the image size limit and request budget, and confirm
+image sharing. Keep the tab visible and the rover idle. The station sends an
+initial image, then checks for a sustained visual change on a local thumbnail.
+It waits at least 30 seconds between requests and rechecks after two minutes
+without a submission. Each run ends at its request limit or after ten minutes.
+A missing or frozen video feed or a failed reply pauses the run. Resume keeps
+the original deadline and the remaining request budget. Leaving the tab or
+ending the run stops new submissions. An image already submitted can still be
+processed externally.
+
+The history keeps up to 24 entries in the current browser, with a thumbnail,
+time, model answer, match result and a location when fresh GPS preceded the
+frame. A marker shows where the rover was when it observed the scene. The findings map uses local data. Export the history with **Save JSON**.
+The request counter counts submission attempts and the byte counter counts the
+processed JPEGs reported in successful replies. It excludes protocol overhead
+and does not estimate tokens or cost. GPS stays out of the model request.
+Bring the station executable, UI and both Python workers to the same revision
+when updating a deployment. A live recognition and FPV load comparison is
+needed to select a final image size.
+
+Install the executable `tools/ai-agent/observer_worker.py` and its sibling `check_stdio.py` together in a directory readable by the station service. Install Pillow for `/usr/bin/python3`. Set these three station environment variables to absolute paths.
+
+| Variable | Value |
+|---|---|
+| `OPENFPV_OBSERVER_WORKER` | Installed `observer_worker.py` |
+| `OPENFPV_OBSERVER_CODEX` | Codex executable |
+| `OPENFPV_OBSERVER_PROFILE` | Private Codex profile authenticated with ChatGPT and accessible to the station service user |
+
+The packaged service uses `DynamicUser` and `ProtectHome`. Put the Observer profile in its private service state directory and authenticate it under the service identity. The CLI test profile in a personal home directory is for the CLI probe. Omit Observer configuration to hide the tab.
+
+To reproduce the browser check with simulated video and model output, build the release binary and UI, then run `OPENFPV_TEST_OBSERVER=1 npm test -- --workers=1 --grep "Observer "` from `ui/`.

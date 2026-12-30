@@ -3,6 +3,7 @@ mod audio;
 mod control;
 mod field;
 mod navigation;
+mod observer;
 mod settings;
 mod video;
 
@@ -41,6 +42,7 @@ use video::{Frame, Reassembly, VIDEO_AGE};
 #[derive(Clone)]
 struct App {
     settings: Arc<settings::Settings>,
+    observer: Option<Arc<observer::Observer>>,
     archive: Arc<archive::Archive>,
     rover: Arc<Rover>,
     operator: Arc<Semaphore>,
@@ -150,6 +152,7 @@ fn age_ms(time: Instant) -> u64 {
 
 #[derive(Serialize)]
 struct Status {
+    observer_available: bool,
     failsafe: settings::Failsafe,
     archive: Option<serde_json::Value>,
     connected: bool,
@@ -171,6 +174,7 @@ async fn status(State(app): State<App>) -> Json<Status> {
     let pong = *rover.pong.borrow();
     let telemetry = rover.telemetry.borrow().clone();
     Json(Status {
+        observer_available: app.observer.is_some(),
         failsafe: *app.settings.current.lock().unwrap(),
         archive: app.archive.status(),
         connected: pong.is_some_and(|value| value.elapsed() < Duration::from_secs(3)),
@@ -516,6 +520,7 @@ async fn main() -> Result<()> {
         env::var_os("OPENFPV_RECORDINGS").map(PathBuf::from),
     ));
     let app = App {
+        observer: observer::Observer::configured().map(Arc::new),
         settings,
         archive: archive.clone(),
         tickets,
@@ -541,6 +546,9 @@ async fn main() -> Result<()> {
         .route("/api/v1/navigation/logs/{name}", get(navigation::download))
         .route("/api/v1/status", get(status))
         .route("/api/v1/snapshot.jpg", get(snapshot))
+        .route("/api/v1/observer/capture", axum::routing::post(observer::capture))
+        .route("/api/v1/observer/ask", axum::routing::post(observer::ask)
+            .layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/ws/audio", get(audio::upgrade))
         .route("/ws/video", get(video_ws))
         .route("/ws/control", get(control_ws))

@@ -32,8 +32,8 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
 export function useLanguage() {
   const { locale, select } = useContext(Language)
   function t(source: string, value?: string) {
-    const row = Object.hasOwn(catalog, source) ? catalog[source as keyof typeof catalog] : undefined
-    const text = locale === 'ja' || !row ? source : row[locale] ?? row.en
+    const row: Partial<Record<Locale, string>> | undefined = Object.hasOwn(catalog, source) ? catalog[source as keyof typeof catalog] : undefined
+    const text = locale === 'ja' || !row ? source : row[locale] ?? row.en ?? source
     return value === undefined ? text : text.replace('{n}', () => value)
   }
   const decimal = (n: number) => n.toLocaleString(locale, {minimumFractionDigits: 1, maximumFractionDigits: 1})
