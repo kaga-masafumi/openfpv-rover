@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=OpenFPV 基地局診断
+Icon=network-wireless
+Exec=/usr/bin/python3 -I /usr/local/lib/openfpv-recovery/screen.py --panel
+Terminal=false
+Categories=Utility;

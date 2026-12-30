@@ -71,6 +71,8 @@ Update both firmware and station, configure CONTROL_SOURCE_IP to match the stati
 
 ## Install on a dedicated Linux ground station
 
+After setup, [optional USB recovery](deploy/recovery/README.md) can restore a dedicated AP after hot unplug, switch registered adapters and supervise an existing field kiosk.
+
 Use NetworkManager, systemd, nftables, OpenSSL, Python 3, and an AP-capable USB Wi-Fi adapter. Leave the management interface on its current connection. Choose an unused private /24 for the AP. For example, an AP at `192.168.50.1` uses `192.168.50.0/24`. Review the installer before running it. It adds a NetworkManager AP profile, limits forwarding and SSH on that AP interface, and uses a dynamic non-root account for the Web service.
 
 Stage these files on the destination outside Git:

@@ -1,0 +1,10 @@
+[Unit]
+Description=OpenFPV field kiosk recovery
+PartOf=graphical-session.target
+ConditionUser=openfpv-field
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/openfpv-recovery/screen.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
