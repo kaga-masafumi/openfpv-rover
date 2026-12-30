@@ -21,6 +21,8 @@ let messages: string[]
 let stream: NodeJS.Timeout | undefined
 let invalidateSession = false
 let acknowledgeDrive = true
+let acknowledgeStop = true
+let stopAckDelayMs = 0
 let holdChallenge = false
 let answerChallenge: (() => void) | undefined
 let failure = ''
@@ -50,7 +52,10 @@ test.beforeAll(async () => {
     const reply = (text: string) => udp.send(text + '\n', remote.port, remote.address)
     const [name, request] = command.split(' ')
     if (name === 'PING') reply('PONG')
-    if (name === 'STOP') reply('OK STOP')
+    if (name === 'STOP' && acknowledgeStop) {
+      if (stopAckDelayMs > 0) setTimeout(() => reply('OK STOP'), stopAckDelayMs)
+      else reply('OK STOP')
+    }
     if (name === 'ARM?') {
       answerChallenge = () => reply('CHALLENGE ' + request + ' ' + session)
       if (!holdChallenge) answerChallenge()
@@ -530,6 +535,8 @@ test('shows live data, grants one operator, and stops before rearming', async ({
 })
 
 test('AI delegation suppresses drive input and a manual stick interrupts with STOP', async ({page}) => {
+  acknowledgeStop = true
+  stopAckDelayMs = 0
   await page.addInitScript(() => {
     const send = WebSocket.prototype.send
     WebSocket.prototype.send = function(data) {
@@ -579,9 +586,16 @@ test('AI delegation suppresses drive input and a manual stick interrupts with ST
   expect(messages.slice(delegatedAt).some(message => message.startsWith('DRIVE '))).toBe(false)
 
   const beforeIntervention = messages.length
+  stopAckDelayMs = 350
   await page.evaluate(() => (window as unknown as {setTestAxes(value: number[]): void}).setTestAxes([0, -0.2, 0, 0]))
   await expect.poll(() => messages.slice(beforeIntervention).includes('STOP')).toBe(true)
+  await page.evaluate(() => (window as unknown as {setTestAxes(value: number[]): void}).setTestAxes([0, 0, 0, 0]))
+  await expect(page.getByRole('button', {name: 'ARM', exact: true})).toBeDisabled()
+  await sleep(150)
+  await expect(page.getByRole('button', {name: 'ARM', exact: true})).toBeDisabled()
   await expect.poll(() => page.getByText('AI停止専用の委譲中', {exact: true}).isVisible()).toBe(false)
+  await expect(page.getByRole('button', {name: 'ARM', exact: true})).toBeEnabled({timeout: 1500})
+  stopAckDelayMs = 0
   expect(messages.slice(beforeIntervention).some(message => message.startsWith('DRIVE '))).toBe(false)
 
   await page.evaluate(() => (window as unknown as {setTestAxes(value: number[]): void}).setTestAxes([0, 0, 0, 0]))
@@ -592,6 +606,26 @@ test('AI delegation suppresses drive input and a manual stick interrupts with ST
   expect((await delegate(200)).result).toBe('delegated')
   await expect.poll(() => messages.slice(beforeExpiry).includes('STOP'), {timeout: 1500}).toBe(true)
   expect(messages.slice(beforeExpiry).some(message => message.startsWith('ARM? '))).toBe(false)
+
+  await expect(arm).toBeEnabled()
+  await arm.click()
+  await expect(page.getByText('操縦許可', {exact: true})).toBeVisible()
+  expect((await delegate(900)).result).toBe('delegated')
+  acknowledgeStop = false
+  const beforeMissingAck = messages.length
+  await page.evaluate(() => (window as unknown as {setTestAxes(value: number[]): void}).setTestAxes([0.2, 0, 0, 0]))
+  await expect.poll(() => messages.slice(beforeMissingAck).includes('STOP')).toBe(true)
+  await sleep(700)
+  await expect(page.getByRole('button', {name: 'ARM', exact: true})).toBeDisabled()
+  await expect(page.getByText('STOP応答待ち・再ARM無効', {exact: true})).toBeVisible()
+  expect(messages.slice(beforeMissingAck).some(message => message.startsWith('ARM? '))).toBe(false)
+  acknowledgeStop = true
+  await page.evaluate(() => (window as unknown as {setTestAxes(value: number[]): void}).setTestAxes([0, 0, 0, 0]))
+  await page.getByRole('button', {name: 'STOP', exact: true}).click()
+  await expect(page.getByRole('button', {name: 'ARM', exact: true})).toBeEnabled({timeout: 1500})
+  const beforeDisconnect = messages.length
+  await page.evaluate(() => (window as unknown as {testOperator: WebSocket}).testOperator.close())
+  await expect.poll(() => messages.slice(beforeDisconnect).includes('STOP'), {timeout: 1500}).toBe(true)
 })
 
 test('station archive records, plays and downloads over HTTPS', async ({ page }) => {
