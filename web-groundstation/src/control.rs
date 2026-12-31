@@ -72,7 +72,7 @@ enum Client {
     },
     AiProposal {
         id: String,
-        session: u64,
+        session: String,
         generation: u64,
         action: HandoffAction,
         frame: u64,
@@ -209,6 +209,7 @@ struct Operator {
     // Exists only on this operator socket after a previously confirmed ARM.
     retry: Option<DriveProfile>,
     last_ack: Option<Instant>,
+    last_motion: Option<Instant>,
     sent: std::collections::VecDeque<(u32, Instant)>,
     stop_reason: Option<&'static str>,
     handoff: Handoff,
@@ -357,6 +358,16 @@ impl Operator {
         }
     }
 
+    // Never surrender manual control while a nonzero command may still be live.
+    // last_ack records the send time, so an old delayed reply cannot qualify.
+    fn neutral_confirmed(&self, now: Instant) -> bool {
+        matches!(self.gate, Gate::Armed { pwm: (0, 0), .. })
+            && self.last_ack.is_some_and(|ack| {
+                now.duration_since(ack) < FIRST_ZERO_TIMEOUT
+                    && self.last_motion.is_none_or(|motion| ack > motion)
+            })
+    }
+
     // Also wake at the cutoff when a browser tick is late. Never synthesize
     // nonzero motion on a timer.
     fn hold_deadline(&self) -> Option<Instant> {
@@ -364,6 +375,11 @@ impl Operator {
             return None;
         }
         let (_, frame) = self.last_input?;
+        // STOP-only delegation sends no DRIVE packets, even zero keepalives.
+        // Let the vehicle watchdog disarm independently of the proposal lease.
+        if self.handoff.owner() == HandoffOwner::Ai {
+            return Some(frame + ARM_VIDEO_AGE.min(self.settings.video_stop()));
+        }
         Some((frame + self.settings.video_stop()).min(self.last_ack? + FIRST_ZERO_TIMEOUT))
     }
 
@@ -401,6 +417,9 @@ impl Operator {
             ramp_pwm(pwm.0, target.0, rise),
             ramp_pwm(pwm.1, target.1, rise),
         );
+        if (left, right) != (0, 0) {
+            self.last_motion = Some(now);
+        }
         *pwm = (left, right);
         *updated = now;
         format!("DRIVE {token} {next} {left} {right}")
@@ -454,11 +473,15 @@ impl Operator {
         self.retry = None;
         self.sent.clear();
         self.last_ack = None;
+        self.last_motion = None;
         self.gate = Gate::Idle;
         self.ticks.clear();
         self.last_input = None;
         self.hold = None;
-        if self.stop.is_none() {
+        if self
+            .stop
+            .is_none_or(|started| started.elapsed() >= WATCHDOG_SETTLE)
+        {
             self.stop = Some(Instant::now());
             rover.stop_ack.send_replace(None);
         }
@@ -552,6 +575,10 @@ pub async fn serve(mut socket: WebSocket, app: App) {
             _ = tokio::time::sleep_until(deadline.unwrap_or(now)), if deadline.is_some() => {
                 let now = Instant::now();
                 if operator.input_expired(now) {continue}
+                if operator.handoff.owner() == HandoffOwner::Ai {
+                    operator.stop(&app.rover, "AI委譲中の映像途絶").await;
+                    continue;
+                }
                 if operator.rth.live() {
                     operator.stop(&app.rover,"RTH STOP").await;
                     continue;
@@ -566,12 +593,11 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                 if operator.handoff.poll_expiry(Instant::now()) {
                     operator.stop(&app.rover, "AI委譲期限切れ").await;
                 }
-                if let Some(started) = operator.stop {
-                    if started.elapsed() >= WATCHDOG_SETTLE {
-                        operator.stop = None;
-                    } else if started.elapsed() >= STOP_RETRY {
-                        app.rover.stop().await;
-                    }
+                // Bound automatic retries, but keep accepting a late OK STOP.
+                if let Some(started) = operator.stop
+                    && (STOP_RETRY..WATCHDOG_SETTLE).contains(&started.elapsed())
+                {
+                    app.rover.stop().await;
                 }
                 tick += 1;
                 let now = Instant::now();
@@ -583,7 +609,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                 let mut info = json!({
                     "type":"tick", "tick":tick, "state":operator.state(), "video_hold":operator.hold.is_some(),
                     "video_remaining_ms":operator.video_remaining(now), "stop_reason":operator.stop_reason, "stop_ack":app.rover.stop_ack.borrow().map(age_ms),
-                    "authority":operator.handoff.owner(), "session":operator.handoff.session(), "generation":operator.handoff.generation()
+                    "authority":operator.handoff.owner(), "session":operator.handoff.session().to_string(), "generation":operator.handoff.generation()
                 });
                 if operator.calibration.busy() || tick % 3 == 1 {
                     let (book,ob)={
@@ -636,7 +662,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         let result = operator.handoff.delegate(
                             now,
                             confirmed,
-                            matches!(operator.gate, Gate::Armed { .. })
+                            operator.neutral_confirmed(now)
                                 && operator.hold.is_none()
                                 && operator.stop.is_none()
                                 && fresh_input
@@ -650,11 +676,12 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         );
                         let _ = send(&mut socket, json!({
                             "type":"handoff", "result":if result.is_ok() {"delegated"} else {"rejected"},
-                            "authority":operator.handoff.owner(), "session":operator.handoff.session(), "generation":operator.handoff.generation()
+                            "authority":operator.handoff.owner(), "session":operator.handoff.session().to_string(), "generation":operator.handoff.generation()
                         })).await;
                     }
                     Ok(Some(Client::AiProposal { id, session, generation, action, frame, expires_in_ms })) => {
                         let now = Instant::now();
+                        let Ok(session) = session.parse::<u64>() else { continue; };
                         if expires_in_ms > 1000 { continue; }
                         let Some(observed_at) = app.rover.frame_time(frame) else { continue; };
                         let proposal = HandoffProposal {
@@ -676,11 +703,11 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                             HandoffOwner::Stopping => continue,
                             HandoffOwner::Ai => {
                                 if !(-1.0..=1.0).contains(&throttle) || !(-1.0..=1.0).contains(&steer)
-                                    || throttle.abs() > DEADZONE || steer.abs() > DEADZONE || rth_hold
+                                    || throttle.abs() > DEADZONE || steer.abs() > DEADZONE || rth_hold || arm
                                 {
                                     operator.stop(&app.rover, "手動介入").await;
+                                    continue;
                                 }
-                                continue;
                             }
                             HandoffOwner::Manual => {}
                         }
@@ -711,6 +738,15 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         let neutral = throttle.abs() <= DEADZONE && steer.abs() <= DEADZONE;
                         if matches!(operator.gate, Gate::Idle) && operator.retry.is_none()
                             && (!arm || !neutral || age >= ARM_VIDEO_AGE) {continue}
+                        if operator.handoff.owner() == HandoffOwner::Ai {
+                            // A fresh, neutral operator heartbeat cannot drive or extend the lease.
+                            if age >= ARM_VIDEO_AGE {
+                                operator.stop(&app.rover, "AI委譲中の映像途絶").await;
+                            } else {
+                                operator.last_input = Some((issued, frame));
+                            }
+                            continue;
+                        }
                         operator.last_input = Some((issued, frame));
                         if operator.stop.is_some() {continue}
                         if matches!(operator.gate, Gate::Pending { .. }) && age >= ARM_VIDEO_AGE {
@@ -834,15 +870,16 @@ mod tests {
 
     #[test]
     fn ai_proposal_protocol_accepts_only_stop_actions() {
-        let stop = r#"{"type":"ai_proposal","id":"p1","session":7,"generation":2,"action":"stop","frame":9,"expires_in_ms":100}"#;
+        let stop = r#"{"type":"ai_proposal","id":"p1","session":"18446744073709551615","generation":2,"action":"stop","frame":9,"expires_in_ms":100}"#;
         assert!(matches!(
             serde_json::from_str::<Client>(stop),
             Ok(Client::AiProposal {
                 action: HandoffAction::Stop,
+                session,
                 ..
-            })
+            }) if session.parse::<u64>() == Ok(u64::MAX)
         ));
-        let motion = r#"{"type":"ai_proposal","id":"p2","session":7,"generation":2,"action":"advance","frame":9,"expires_in_ms":100}"#;
+        let motion = r#"{"type":"ai_proposal","id":"p2","session":"18446744073709551615","generation":2,"action":"advance","frame":9,"expires_in_ms":100}"#;
         assert!(serde_json::from_str::<Client>(motion).is_err());
     }
 
@@ -878,6 +915,35 @@ mod tests {
         assert!(matches!(operator.state(), ControlState::Stopping));
         assert!(operator.handoff.acknowledge_stop());
         assert!(matches!(operator.state(), ControlState::Idle));
+    }
+
+    #[test]
+    fn delegation_waits_for_zero_ack_after_motion() {
+        let start = Instant::now();
+        let mut op = Operator {
+            gate: Gate::Armed {
+                token: "TEST".into(),
+                sequence: 0,
+                profile: DriveProfile {
+                    start_pwm: 0,
+                    curve: 1.0,
+                },
+                pwm: (0, 0),
+                updated: start,
+            },
+            last_ack: Some(start),
+            ..Operator::default()
+        };
+        let moving = start + TICK;
+        let neutral = moving + TICK;
+        op.drive(moving, (1., 0.), 35);
+        assert!(!op.neutral_confirmed(moving));
+        op.drive(neutral, (0., 0.), 35);
+        op.acknowledge("OK DRIVE TEST 1", neutral);
+        assert!(!op.neutral_confirmed(neutral));
+        op.acknowledge("OK DRIVE TEST 2", neutral);
+        assert!(op.neutral_confirmed(neutral));
+        assert!(!op.neutral_confirmed(neutral + FIRST_ZERO_TIMEOUT));
     }
 
     #[test]

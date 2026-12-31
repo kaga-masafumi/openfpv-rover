@@ -555,13 +555,23 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await expect(arm).toBeDisabled()
 })
 
-test('AI delegation suppresses drive input and a manual stick interrupts with STOP', async ({page}) => {
+test('STOP-only delegation handles operator intervention, deadlines, proposals and delayed ACKs', async ({page}) => {
   acknowledgeStop = true
   stopAckDelayMs = 0
   await page.addInitScript(() => {
     const send = WebSocket.prototype.send
+    const trace = {frame: 0, dropInputs: false, stops: 0}
+    Object.assign(window, {trace})
     WebSocket.prototype.send = function(data) {
-      if (this.url.endsWith('/ws/control')) Object.assign(window, {testOperator: this})
+      if (this.url.endsWith('/ws/control')) {
+        Object.assign(window, {testOperator: this})
+        const msg = JSON.parse(String(data))
+        if (msg.type === 'stop') trace.stops++
+        if (msg.type === 'input') {
+          trace.frame = msg.frame
+          if (trace.dropInputs) return
+        }
+      }
       send.call(this, data)
     }
     let axes = [0, 0, 0, 0]
@@ -592,7 +602,7 @@ test('AI delegation suppresses drive input and a manual stick interrupts with ST
   await expect(page.getByText('操縦許可', {exact: true})).toBeVisible()
   await expect(handoffButton).toBeEnabled()
 
-  const delegate = (lease_ms: number) => page.evaluate(value => new Promise<{result: string}>(resolve => {
+  const delegate = (lease_ms: number) => page.evaluate(value => new Promise<{result: string; session: string; generation: number}>(resolve => {
     const socket = (window as unknown as {testOperator: WebSocket}).testOperator
     const receive = (event: MessageEvent) => {
       const response = JSON.parse(String(event.data))
@@ -627,8 +637,74 @@ test('AI delegation suppresses drive input and a manual stick interrupts with ST
   await expect(arm).toBeEnabled()
   await arm.click()
   await expect(page.getByText('操縦許可', {exact: true})).toBeVisible()
-  const beforeExpiry = messages.length
+  // Stay delegated past both the input and drive ACK timeouts, without DRIVE.
+  const beforeButton = messages.length
+  expect((await delegate(1000)).result).toBe('delegated')
+  await sleep(550)
+  expect(messages.slice(beforeButton).some(m => /^(STOP|DRIVE|ARM)/.test(m))).toBe(false)
+  const sentStops = () => page.evaluate(() => (window as unknown as {trace: {stops: number}}).trace.stops)
+  const previousStops = await sentStops()
+  stopAckDelayMs = 700
+  const pressStart = (pressed: boolean) => page.evaluate(value =>
+    (window as unknown as {setStart(value: boolean): void}).setStart(value), pressed)
+  await pressStart(true)
+  await expect.poll(sentStops, {timeout: 300, intervals: [20]}).toBe(previousStops + 1)
+  await pressStart(false)
+  await expect.poll(() => messages.slice(beforeButton).includes('STOP')).toBe(true)
+  await sleep(560)
+  await expect(arm).toBeDisabled()
+  await expect(arm).toBeEnabled({timeout: 1500})
+  stopAckDelayMs = 0
+  await sleep(550) // Drain replies from the bounded automatic retries.
+
+  const rearm = async () => {
+    await arm.click()
+    await expect(handoffButton).toBeEnabled()
+  }
+  await rearm()
+  const proposal = await delegate(1000)
+  expect(proposal.result).toBe('delegated')
+  expect(proposal.session).toMatch(/^[0-9]+$/)
+  const beforeProposal = messages.length
+  await page.evaluate(({session, generation}) => {
+    const w = window as unknown as {testOperator: WebSocket; trace: {frame: number}}
+    w.testOperator.send(JSON.stringify({type: 'ai_proposal', action: 'stop', id: 'test-stop',
+      session, generation, frame: w.trace.frame, expires_in_ms: 300}))
+  }, proposal)
+  await expect.poll(() => messages.slice(beforeProposal).includes('STOP'), {timeout: 400, intervals: [20]}).toBe(true)
+  await expect(arm).toBeEnabled()
+
+  await rearm()
+  const beforeSilence = messages.length
+  expect((await delegate(1000)).result).toBe('delegated')
+  const dropInputs = (drop: boolean) => page.evaluate(value => {
+    (window as unknown as {trace: {dropInputs: boolean}}).trace.dropInputs = value
+  }, drop)
+  await dropInputs(true)
+  await expect.poll(() => messages.slice(beforeSilence).includes('STOP'), {timeout: 550, intervals: [20]}).toBe(true)
+  await dropInputs(false)
+  await expect(arm).toBeEnabled()
+
+  await rearm()
+  const beforeVideoLoss = messages.length
+  expect((await delegate(1000)).result).toBe('delegated')
+  clearInterval(stream)
+  await expect.poll(() => messages.slice(beforeVideoLoss).includes('STOP'), {timeout: 650, intervals: [20]}).toBe(true)
+  expect(messages.slice(beforeVideoLoss).some(m => m.startsWith('DRIVE '))).toBe(false)
+  video(Buffer.from(jpeg, 'base64'))
+  await expect(arm).toBeEnabled()
+
+  await rearm()
+  const shortLease = messages.length
   expect((await delegate(200)).result).toBe('delegated')
+  await expect.poll(() => messages.slice(shortLease).includes('STOP'), {timeout: 550, intervals: [20]}).toBe(true)
+  await expect(arm).toBeEnabled()
+
+  await rearm()
+  const beforeExpiry = messages.length
+  expect((await delegate(1000)).result).toBe('delegated')
+  await sleep(850)
+  expect(messages.slice(beforeExpiry).some(m => /^(STOP|ARM|DRIVE)/.test(m))).toBe(false)
   await expect.poll(() => messages.slice(beforeExpiry).includes('STOP'), {timeout: 1500}).toBe(true)
   expect(messages.slice(beforeExpiry).some(message => message.startsWith('ARM? '))).toBe(false)
 

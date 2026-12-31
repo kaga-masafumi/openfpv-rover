@@ -31,9 +31,9 @@ type Status = {
   pwm: [number, number] | null
   pwm_age_ms: number | null
 }
-type Tick = { compass?: CompassState; rth?: ReturnState; stop_reason: string | null; video_remaining_ms: number | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; authority: 'manual' | 'ai' | 'stopping'; session: number; generation: number; stop_ack: number | null }
+type Tick = { compass?: CompassState; rth?: ReturnState; stop_reason: string | null; video_remaining_ms: number | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; authority: 'manual' | 'ai' | 'stopping'; session: string; generation: number; stop_ack: number | null }
 type ControlError = { field_key?: string; type: 'error'; code: 'unauthorized' | 'busy' }
-type HandoffReply = { type: 'handoff'; result: 'delegated' | 'rejected'; authority: 'manual' | 'ai' | 'stopping'; session: number; generation: number }
+type HandoffReply = { type: 'handoff'; result: 'delegated' | 'rejected'; authority: 'manual' | 'ai' | 'stopping'; session: string; generation: number }
 
 function websocket(path: string) {
   return new WebSocket('wss://' + location.host + path)
@@ -410,19 +410,24 @@ function Groundstation() {
         pendingArm.current = null
         return
       }
+      if (armButton.stopPressed(pad, active(value.state))) {
+        stopping = true
+        stop('ゲームパッドで解除')
+        return
+      }
       if (value.authority === 'ai') {
         const axes = input(pad)
         if (Math.abs(axes.throttle) > 0.08 || Math.abs(axes.steer) > 0.08 || rthHeld.current) {
           stopping = true
           stop('手動介入')
+        } else if (!stopping && socket.bufferedAmount === 0) {
+          socket.send(JSON.stringify({type: 'input', tick: value.tick, frame: drawn.current.id, ...axes, arm: false}))
+        } else if (!stopping) {
+          stopping = true
+          stop('操縦データの送信待ちを検出')
         }
         armButton.reset()
         pendingArm.current = null
-        return
-      }
-      if (armButton.stopPressed(pad, active(value.state))) {
-        stopping = true
-        stop('ゲームパッドで解除')
         return
       }
       if (!active(value.state) && performance.now() - drawn.current.at >= 500) {
