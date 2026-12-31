@@ -12,6 +12,7 @@ import { Library, StationRecord, type ArchiveStatus } from './Archive'
 import { Curve, FailsafePanel, type ConfigReply, type Failsafe } from './Settings'
 import './style.css'
 import { Osd, OsdSettings, useOsdItems } from './Osd'
+import { AutonomyDemo } from './AutonomyDemo'
 
 type Control = 'idle' | 'arming' | 'armed' | 'hold' | 'ready' | 'reconnecting' | 'stopping'
 type DriveProfile = { start_pwm: number; curve: number }
@@ -134,7 +135,7 @@ function Groundstation() {
   )
   const osdItems = useOsdItems()
   const [watchOpen, setWatchOpen] = useState(false)
-  const [page, setPage] = useState<'操縦' | '録画' | 'Observer' | '設定'>('操縦')
+  const [page, setPage] = useState<'操縦' | '録画' | 'Observer' | '設定' | '自律デモ'>('操縦')
   const piloting = useRef(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -508,7 +509,7 @@ function Groundstation() {
       <header className="top">
         <div className="identity"><span aria-hidden="true" className="mark"><i /><i /><i /></span><h1>OpenFPV <span>Rover</span></h1></div>
         <nav aria-label={t('基地局')}>
-          {(['操縦', '録画', 'Observer', '設定'] as const).filter(name => name !== 'Observer' || status?.observer_available || page === 'Observer').map(name =>
+          {(['操縦', '録画', 'Observer', '自律デモ', '設定'] as const).filter(name => name !== 'Observer' || status?.observer_available || page === 'Observer').map(name =>
             <button key={name} aria-current={page === name ? 'page' : undefined}
               disabled={saving || calibrating || (locked && name !== '操縦')}
               title={locked && name !== '操縦' ? t('STOP後に移動できます') : undefined}
@@ -528,7 +529,7 @@ function Groundstation() {
           <span className={'status ' + (status?.connected ? 'good' : '')}><i />{status?.connected ? t('ローバー接続中') : t('ローバー未接続')}</span>
         </div>
       </header>
-      <div className="console" hidden={page === '設定' || page === 'Observer'}>
+      <div className="console" hidden={page === '設定' || page === 'Observer' || page === '自律デモ'}>
         <section className="feed" aria-label={t('FPV 映像')}>
           <div className={'viewport ' + (videoFresh ? 'live' : '')}>
             <canvas className={(rotated ? 'rotated ' : '') + (mirrored ? 'mirrored' : '')} ref={canvas} width={640} height={480} />
@@ -596,10 +597,6 @@ function Groundstation() {
               </button>
               <button className="arm" disabled={!canArm} onClick={() => { pendingArm.current = profile }}>ARM</button>
               <button className="stop" disabled={access !== 'operator'} onClick={() => stop()}>STOP</button>
-              {authority === 'manual' && <button className="secondary" disabled={!canDelegateAi}
-                onClick={() => operator.current?.send(JSON.stringify({type: 'delegate_ai', confirmed: true, lease_ms: 1000}))}>
-                {t('AIへ1秒だけSTOP専用で委譲')}
-              </button>}
             </>}
           </div>
           {page === '録画' && <>
@@ -635,6 +632,10 @@ function Groundstation() {
             {notice && <span role="status">{notice}</span>}
             {authority === 'ai' && <span role="status">{t('AI停止専用の委譲中')}</span>}
             {authority === 'stopping' && <span role="status">{t('STOP応答待ち・再ARM無効')}</span>}
+            {control === 'armed' && authority === 'manual' && <button className="secondary handoff" disabled={!canDelegateAi}
+              onClick={() => operator.current?.send(JSON.stringify({type: 'delegate_ai', confirmed: true, lease_ms: 1000}))}>
+              {t('AIへ1秒だけSTOP専用で委譲')}
+            </button>}
             {reply && <span role="status">{t('ローバーから STOP 応答を受信')}</span>}
             {archive?.notice && !archive.name && <span role="status">{t(archive.notice)}</span>}
             {recording.download && <span>{t('録画画面で動画を保存してください')}</span>}
@@ -665,6 +666,7 @@ function Groundstation() {
           : <Observer key={audioKey} token={audioKey} navRef={setObserverNav}
               idle={idle && status?.observer_available === true} rotated={rotated} mirrored={mirrored} />}
       </>}
+      {page === '自律デモ' && <AutonomyDemo />}
       {page === '設定' && <div className="settings-grid">
         <LanguagePicker />
         {compass && <CompassPanel key={JSON.stringify([compass.phase,compass.profile])}

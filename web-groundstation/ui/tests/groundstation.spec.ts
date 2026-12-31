@@ -202,7 +202,14 @@ test('English default, offline translations and per-browser persistence', async 
     for (const index of (testObserver ? [3,2,1,0] : [2,1,0])) {
       await tabs.nth(index).click()
       if (!['ja','zh-CN'].includes(code)) expect((await page.locator('main').innerText()).replace('日本語','').replace('简体中文','')).not.toMatch(/[ぁ-龯]/)
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      const overflow = await page.evaluate(() => ({
+        ok: document.documentElement.scrollWidth <= innerWidth,
+        elements: Array.from(document.querySelectorAll('body *')).map(element => {
+          const box = element.getBoundingClientRect()
+          return {tag: element.tagName, className: (element as HTMLElement).className, text: element.textContent?.trim().slice(0, 40), right: box.right}
+        }).filter(element => element.right > innerWidth + 1).slice(0, 5),
+      }))
+      expect(overflow.ok, JSON.stringify(overflow.elements)).toBe(true)
     }
     await tabs.last().click()
   }
@@ -212,6 +219,20 @@ test('English default, offline translations and per-browser persistence', async 
   await page.evaluate(() => localStorage.setItem('openfpv-language', 'unsupported'))
   await page.reload()
   await expect(tabs.last()).toHaveText('Settings')
+})
+
+test('autonomy demo aligns a simulated heading without sending rover commands', async ({page}) => {
+  await page.goto(origin)
+  await japanese(page)
+  await page.getByRole('button', {name: '自律デモ', exact: true}).click()
+  await expect(page.getByText('これは仮想車体のシミュレーションです。実ローバーへ制御指令を送りません。')).toBeVisible()
+  await page.getByLabel('初期方位（度）').fill('350')
+  await page.getByLabel('目標方位（度）').fill('20')
+  await page.getByRole('button', {name: '方位整列を開始', exact: true}).click()
+  await expect(page.getByRole('status')).toHaveText('目標方位へ到達しました', {timeout: 5000})
+  await expect(page.locator('.autonomy-metrics')).toContainText('20.0°')
+  await expect(page.locator('.autonomy-metrics')).toContainText('3')
+  expect(messages.some(message => /^(ARM\?|ARM |DRIVE |STOP)/.test(message))).toBe(false)
 })
 
 test('shows live data, grants one operator, and stops before rearming', async ({ page, context }) => {
@@ -563,7 +584,7 @@ test('AI delegation suppresses drive input and a manual stick interrupts with ST
   video(Buffer.from(jpeg, 'base64'))
   await expect(page.getByText('LIVE', {exact: true})).toBeVisible()
   const handoffButton = page.getByRole('button', {name: 'AIへ1秒だけSTOP専用で委譲', exact: true})
-  await expect(handoffButton).toBeDisabled()
+  await expect(handoffButton).toHaveCount(0)
   await login(page)
   const arm = page.getByRole('button', {name: 'ARM', exact: true})
   await expect(arm).toBeEnabled()

@@ -30,9 +30,9 @@ CP07の実機停止確認が終わるまでは、CP08で追加する動作はハ
 
 ### 2026-12-31 仮想車体の方位整列
 
-- 対象版・証拠　`tools/ai-agent/autonomous_turn.py` と `test_autonomous_turn.py`。CP07未完了のため模擬限定
-- 再現　`python3 -m unittest discover -s tools/ai-agent -p 'test_*.py' -v` と `python3 tools/ai-agent/autonomous_turn.py`
-- 実績　全12試験成功。目標方位20度に対して350度から右へ10度ずつ3回旋回し、各動作後の新しい方位観測で到達を判定。動作上限は1回10度・250 ms。方位欠落／501 msの古い観測、3回連続の進捗なし、操作者介入を模擬し、いずれも停止を確認
+- 対象版・証拠　`tools/ai-agent/autonomous_turn.py`、`test_autonomous_turn.py` と基地局UI `AutonomyDemo.tsx`。CP07未完了のため模擬限定
+- 再現　`python3 -m unittest discover -s tools/ai-agent -p 'test_*.py' -v`、`python3 tools/ai-agent/autonomous_turn.py`、`cd web-groundstation/ui && npm run build && npm test -- --workers=1`
+- 実績　Python全12試験成功。Playwright全15件のうち8件成功、7件skip。目標方位20度に対して350度から右へ10度ずつ3回旋回し、各動作後の新しい方位観測で到達を判定。ブラウザの自律デモでも方位整列とローバー指令が送信されないことを確認。動作上限は1回10度・250 ms。方位欠落／501 msの古い観測、3回連続の進捗なし、操作者介入を模擬し、いずれも停止を確認
 - 未確認　模擬車体以外への出力はない。旋回方向、実角度、停止時間、惰走、磁気干渉、実機の介入停止は未測定
 - 判定　方位整列の計画・ゲート・仮想実行・再観測・完了判定のソフトウェア経路を確認。CP08は実機試験待ちであり、CP07の合格を代替しない
 - 次の一手　CP07のSTOPと停止余裕を実機で確認した後、台上の低出力左右旋回に進む

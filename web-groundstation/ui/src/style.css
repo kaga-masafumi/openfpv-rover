@@ -121,6 +121,7 @@ nav button:not(:disabled):hover { color: white; }
 .dock .secondary:not(.expand)::before { content: ''; display: inline-block; background: #ff776d; border-radius: 50%; width: 9px; height: 9px; margin-right: 8px; }
 .dock .recording::before { border-radius: 1px !important; }
 .access { justify-content: center; font-size: 13px; flex-wrap: wrap; color: #bdcdd7; gap: 6px 18px; }
+.access .handoff { min-height: 40px; max-width: 100%; white-space: normal; }
 .access:empty { display: none; }
 .access form { gap: 10px; }
 .access form > * { white-space: nowrap; }
@@ -215,6 +216,20 @@ nav button:not(:disabled):hover { color: white; }
 }
 
 .observer-panel { margin: 20px auto; width: min(100%, 720px); }
+.autonomy-demo { margin: 20px auto; width: min(100%, 760px); }
+.autonomy-inputs { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.autonomy-inputs label { display: grid; gap: 6px; color: #e4edf5; font-size: 14px; }
+.autonomy-inputs input { width: 130px; min-height: 40px; padding: 7px 10px; border: 1px solid #456157; border-radius: 8px; color: #ebf9f8; background: var(--surface); font: inherit; }
+.autonomy-inputs button { min-height: 40px; }
+.autonomy-inputs button::before { content: none !important; }
+.autonomy-status { margin-top: 20px; color: var(--mint); font-size: 18px; font-weight: 700; }
+.autonomy-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.autonomy-metrics div { padding: 12px; border: 1px solid var(--edge); border-radius: 8px; }
+.autonomy-metrics dt { color: var(--muted); font-size: 12px; }
+.autonomy-metrics dd { margin: 6px 0 0; font-variant-numeric: tabular-nums; font-size: 20px; }
+.autonomy-trace { max-height: 250px; overflow: auto; padding-left: 24px; }
+.autonomy-trace li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 8px 0; border-bottom: 1px solid var(--edge); font-variant-numeric: tabular-nums; }
+@media(max-width:580px) { .autonomy-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .observer-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .observer-nav { padding: 12px; display: grid; gap: 6px; background: #101c26; border: 1px solid var(--edge); border-radius: 8px; }
 .observer-map summary { color: var(--mint); cursor: pointer; padding: 6px 0; font-weight: 600; }
