@@ -16,7 +16,7 @@
 | [CP05 自然言語ミッションの観察試験](checkpoints/CP05-director.md) | 04 | 開発中 | — | 2026-12-31 | 観察条件、照会履歴、撮影時の車体位置を地図に記録。地点・領域指定は未着手 |
 | [CP06 模擬車体と故障注入](checkpoints/CP06-mock.md) | 05 | 合格 | — | 2026-12-31 | ローカル仮想車体・9試験、実制御との接続はCP07 |
 | [CP07 介入・停止・権限移譲](checkpoints/CP07-handoff.md) | 06 | 開発中 | — | 2026-12-31 | session・世代・期限付きSTOPゲート、実機の物理停止は未確認 |
-| [CP08 その場旋回](checkpoints/CP08-turn.md) | 07 | 未着手 | — | — | — |
+| [CP08 その場旋回](checkpoints/CP08-turn.md) | 07 | 開発中 | — | 2026-12-31 | ハードウェアI/Oなしの方位整列デモ。CP07実機試験と旋回実測は未完了 |
 | [CP09 旋回だけで対象探索](checkpoints/CP09-scan.md) | 08 | 未着手 | — | — | — |
 | [CP10 短い直進と制動距離](checkpoints/CP10-advance.md) | 09 | 未着手 | — | — | — |
 | [CP11 停止対象へ段階的に接近](checkpoints/CP11-approach.md) | 10 | 未着手 | — | — | — |
