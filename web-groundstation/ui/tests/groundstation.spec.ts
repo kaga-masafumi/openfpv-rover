@@ -562,11 +562,14 @@ test('AI delegation suppresses drive input and a manual stick interrupts with ST
   })
   video(Buffer.from(jpeg, 'base64'))
   await expect(page.getByText('LIVE', {exact: true})).toBeVisible()
+  const handoffButton = page.getByRole('button', {name: 'AIへ1秒だけSTOP専用で委譲', exact: true})
+  await expect(handoffButton).toBeDisabled()
   await login(page)
   const arm = page.getByRole('button', {name: 'ARM', exact: true})
   await expect(arm).toBeEnabled()
   await arm.click()
   await expect(page.getByText('操縦許可', {exact: true})).toBeVisible()
+  await expect(handoffButton).toBeEnabled()
 
   const delegate = (lease_ms: number) => page.evaluate(value => new Promise<{result: string}>(resolve => {
     const socket = (window as unknown as {testOperator: WebSocket}).testOperator
@@ -579,8 +582,9 @@ test('AI delegation suppresses drive input and a manual stick interrupts with ST
     socket.addEventListener('message', receive)
     socket.send(JSON.stringify({type: 'delegate_ai', confirmed: true, lease_ms: value}))
   }), lease_ms)
-  expect((await delegate(900)).result).toBe('delegated')
+  await handoffButton.click()
   await expect(page.getByText('AI停止専用の委譲中', {exact: true})).toBeVisible()
+  await expect(page.getByRole('button', {name: 'AIへ1秒だけSTOP専用で委譲', exact: true})).toHaveCount(0)
   const delegatedAt = messages.length
   await sleep(180)
   expect(messages.slice(delegatedAt).some(message => message.startsWith('DRIVE '))).toBe(false)

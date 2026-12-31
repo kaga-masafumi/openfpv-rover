@@ -484,6 +484,9 @@ function Groundstation() {
     ? { ...selectedProfile, start_pwm: Math.min(selectedProfile.start_pwm, status.max_pwm) }
     : null
   const canArm = !calibrating && rth?.mode !== 'preview' && rth?.mode !== 'capture' && page === '操縦' && access === 'operator' && control === 'idle' && videoFresh && !!padName && neutral && profile !== null
+  const canDelegateAi = !calibrating && rth?.mode !== 'preview' && rth?.mode !== 'capture' && rth?.mode !== 'live'
+    && page === '操縦' && access === 'operator' && control === 'armed' && authority === 'manual'
+    && videoFresh && neutral && operator.current?.readyState === WebSocket.OPEN
   useLayoutEffect(() => {
     armProfile.current = canArm && status?.connected ? profile : null
     if (!armProfile.current) armButton.reset()
@@ -593,6 +596,10 @@ function Groundstation() {
               </button>
               <button className="arm" disabled={!canArm} onClick={() => { pendingArm.current = profile }}>ARM</button>
               <button className="stop" disabled={access !== 'operator'} onClick={() => stop()}>STOP</button>
+              {authority === 'manual' && <button className="secondary" disabled={!canDelegateAi}
+                onClick={() => operator.current?.send(JSON.stringify({type: 'delegate_ai', confirmed: true, lease_ms: 1000}))}>
+                {t('AIへ1秒だけSTOP専用で委譲')}
+              </button>}
             </>}
           </div>
           {page === '録画' && <>
