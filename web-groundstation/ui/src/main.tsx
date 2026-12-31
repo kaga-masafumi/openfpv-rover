@@ -169,7 +169,7 @@ function Groundstation() {
 
   function save(next: Failsafe) {
     const socket = operator.current
-    if (saving || liveControl.current !== 'idle' || socket?.readyState !== WebSocket.OPEN) return
+    if (saving || active(liveControl.current) || socket?.readyState !== WebSocket.OPEN) return
     setSaving(true)
     setMessage('')
     socket.send(JSON.stringify({type: 'configure', failsafe: next}))
@@ -498,7 +498,8 @@ function Groundstation() {
   const pwm = status?.pwm_age_ms != null && status.pwm_age_ms < 3000 ? status.pwm : null
 
   const idle = visibleControl === 'idle'
-  const locked = access === 'operator' && !idle
+  const stopping = authority === 'stopping' || visibleControl === 'stopping'
+  const locked = access === 'operator' && !idle && !stopping
   const duration = Math.floor((archive?.elapsed_ms ?? localMs) / 1000)
   const clock = [Math.floor(duration / 3600), Math.floor(duration / 60) % 60, duration % 60]
     .map(n => String(n).padStart(2, '0')).join(':')
@@ -514,7 +515,7 @@ function Groundstation() {
               disabled={saving || calibrating || (locked && name !== '操縦')}
               title={locked && name !== '操縦' ? t('STOP後に移動できます') : undefined}
               onClick={() => {
-                if (page === name || (liveControl.current !== 'idle' && name !== '操縦')) return
+                if (page === name || (liveControl.current !== 'idle' && liveControl.current !== 'stopping' && name !== '操縦')) return
                 piloting.current = name === '操縦'
                 armButton.reset()
                 pendingArm.current = null
@@ -526,6 +527,9 @@ function Groundstation() {
         </nav>
         <div className="links">
           {isRecording && <span className="timer">● REC {clock}</span>}
+          {stopping && <span className="stop-pending" role="status">{t('STOP応答待ち・再ARM無効')}</span>}
+          {stopping && access === 'operator' && <button className="stop stop-retry"
+            disabled={operator.current?.readyState !== WebSocket.OPEN} onClick={() => stop('STOP再送')}>{t('STOP再送')}</button>}
           <span className={'status ' + (status?.connected ? 'good' : '')}><i />{status?.connected ? t('ローバー接続中') : t('ローバー未接続')}</span>
         </div>
       </header>
@@ -631,7 +635,6 @@ function Groundstation() {
           {status && !status.control_available ? <p className="hint">{t('ローバーの接続先を設定してください。')}</p> : access === 'operator' ? <>
             {notice && <span role="status">{notice}</span>}
             {authority === 'ai' && <span role="status">{t('AI停止専用の委譲中')}</span>}
-            {authority === 'stopping' && <span role="status">{t('STOP応答待ち・再ARM無効')}</span>}
             {control === 'armed' && authority === 'manual' && <button className="secondary handoff" disabled={!canDelegateAi}
               onClick={() => operator.current?.send(JSON.stringify({type: 'delegate_ai', confirmed: true, lease_ms: 1000}))}>
               {t('AIへ1秒だけSTOP専用で委譲')}
@@ -676,14 +679,14 @@ function Groundstation() {
             if (socket?.readyState===WebSocket.OPEN) socket.send(JSON.stringify({type:'compass',request}))
           }}/>}
         {status?.failsafe ? <FailsafePanel key={JSON.stringify(status.failsafe, Object.keys(status.failsafe).sort())} current={status.failsafe}
-          editable={access === 'operator' && idle} save={save} message={message} saving={saving} clear={() => setMessage('')} />
+          editable={access === 'operator' && !active(control)} save={save} message={message} saving={saving} clear={() => setMessage('')} />
           : <section className="panel"><h2>{t('フェイルセーフ')}</h2><p>{t('設定を取得できません。')}</p></section>}
         <section className="panel">
           <h2>{t('操縦')} <small>{t('この端末')}</small></h2>
           <p className="hint">{padName || t('ゲームパッドを接続してボタンを押してください。')}</p>
                 <div className="arm-binding">
                   <label htmlFor="arm-button">{t('ARM ボタン')}</label>
-                  <select id="arm-button" disabled={control !== 'idle'} value={armButton.button}
+                  <select id="arm-button" disabled={active(control)} value={armButton.button}
                     onChange={event => { pendingArm.current = null; armButton.choose(Number(event.target.value)) }}>
                     <option value={-1}>{t('割り当てなし')}</option>
                     {armButtons.map((name, index) => <option key={index} value={index}>{buttonName(name)}</option>)}
@@ -694,7 +697,7 @@ function Groundstation() {
                   </>}
                 </div>
                 {profile && status && (
-                  <fieldset className="drive-profile" disabled={control !== 'idle'}>
+                  <fieldset className="drive-profile" disabled={active(control)}>
                     <legend>{t('スロットル設定')}</legend>
                     <label htmlFor="start-pwm">{t('始動 PWM')} <strong>{profile.start_pwm} / {status.max_pwm}</strong></label>
                     <input id="start-pwm" type="range" min={0} max={status.max_pwm} value={profile.start_pwm}

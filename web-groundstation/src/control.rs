@@ -461,8 +461,8 @@ impl Operator {
         if self.stop.is_none() {
             self.stop = Some(Instant::now());
             rover.stop_ack.send_replace(None);
-            rover.stop().await;
         }
+        rover.stop().await;
     }
 
     fn state(&self) -> ControlState {
@@ -609,7 +609,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                     Err(()) => break,
                     Ok(Some(Client::Compass{request})) => operator.calibrate(&app,request).await,
                     Ok(Some(Client::Configure { failsafe })) => {
-                        let result = if operator.active() || operator.stop.is_some() {
+                        let result = if operator.active() {
                             "busy"
                         } else if let Ok(next) = serde_json::from_value::<Failsafe>(failsafe) && next.valid() {
                             let store = app.settings.clone();

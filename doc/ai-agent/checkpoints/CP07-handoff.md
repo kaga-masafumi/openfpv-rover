@@ -32,7 +32,7 @@
 
 - 対象版・証拠　`5044071` (Rustゲート)、`e4b4ad4` (UI表示・介入試験)、当試験記録に続くローカル故障注入差分
 - 再現　`cargo fmt --check`、`cargo test --locked`、`cargo clippy --locked --all-targets -- -D warnings`。UIは `cd ui && npm run build && npm test -- --workers=1`
-- 実績　Rust全34試験とClippy `-D warnings` 成功。Playwright全15件のうち8件成功、7件skip。操縦・STOP再ARM、RTH停止、AI STOP委譲・手動介入・期限切れ、仮想方位デモの各試験が成功。委譲条件、1秒期限、STOP提案、接続セッションと世代の照合、古い観測・期限切れ・重複の拒否、STOP後の予約破棄、STOP ACK前の再操作禁止を確認。AI委譲ボタンは操縦ARM中・映像鮮度OK・スティック中立・RTH非実行時だけ有効になり、委譲中は隠れる。模擬UDP車体でSTOP ACK遅延・欠落を注入し、ACK未確認中の再ARM拒否とACK後の解除を確認。操縦WebSocket切断でもSTOPを送信。短い委譲期限でもSTOPし、自動再ARMしない。動作提案 `advance` はプロトコルで拒否。RTH競合拒否はRustゲート試験で確認
+- 実績　Rust全34試験とClippy `-D warnings` 成功。Playwright全15件のうち8件成功、7件skip。操縦・STOP再ARM、RTH停止、AI STOP委譲・手動介入・期限切れ、仮想方位デモの各試験が成功。委譲条件、1秒期限、STOP提案、接続セッションと世代の照合、古い観測・期限切れ・重複の拒否、STOP後の予約破棄、STOP ACK前の再操作禁止を確認。AI委譲ボタンは操縦ARM中・映像鮮度OK・スティック中立・RTH非実行時だけ有効になり、委譲中は隠れる。STOP待ち中でも設定タブと自律デモへ移動でき、フェイルセーフを保存可能。画面にSTOP待ちを常時表示しARMを拒否。STOP再送で模擬UDP車体へSTOPを送信しACK後に解除。設定操作中にARM/DRIVEを送らないことも確認。模擬UDP車体でSTOP ACK遅延・欠落を注入し、ACK未確認中の再ARM拒否とACK後の解除を確認。操縦WebSocket切断でもSTOPを送信。短い委譲期限でもSTOPし、自動再ARMしない。動作提案 `advance` はプロトコルで拒否。RTH競合拒否はRustゲート試験で確認
 - 未確認　実機のSTOP応答・物理停止、個別3回以上の低出力試験
 - 判定　ソフトウェア契約は試験済み。CP07全体は実機試験待ち
 - 次の一手　CP07の実機停止確認は、物理遮断手段と事前に定めた停止時間・距離の測定条件を用意してから行う

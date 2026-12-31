@@ -27,6 +27,8 @@ h2 { font-size: 14px; font-weight: 660; }
 .status.good, .mode.armed { color: var(--mint); }
 .mode.arming { color: #ffce80; }
 .mode.stopping, .error { color: #ff9892; }
+.stop-pending { color: #ffd27d; font-size: 12px; font-weight: 700; }
+.stop-retry { min-height: 32px; padding: 3px 9px; }
 .feed, .panel { background: var(--surface); border: 1px solid var(--edge); border-radius: 12px; }
 .feed { overflow: hidden; }
 .feed-tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
