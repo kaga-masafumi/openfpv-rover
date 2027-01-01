@@ -44,6 +44,8 @@ This is an illustrative, untested two-wheel configuration, not a validated shopp
 
 ## Web ground station
 
+The [browser-independent rover API and Codex CLI guide](tools/rover-api/README_ja.md) covers timed movement, camera snapshots, read-only GPS, and the experimental waypoint mode.
+
 ![Drive console with synthetic test feed](doc/images/drive.png)
 
 *Web console preview with simulated video and telemetry.*

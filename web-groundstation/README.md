@@ -30,14 +30,15 @@ The console starts in English. Use **Settings → Language** to select English, 
 
 | Failsafe | Range | Default |
 | --- | --- | --- |
-| Video timeout | 0.5–5 s | 5 s |
+| Live return-to-home video timeout | 0.5–5 s | 5 s |
 | HOLD acknowledgment gap after the first zero acknowledgment | 0.4–3 s | 3 s |
-| Automatic re-ARM after a lost rover session | on/off | on |
+| HOLD and READY on missing drive feedback | on/off | off |
+| Automatic re-ARM after a lost rover session | on/off (requires HOLD and READY) | off |
 | New outward stick movement from READY | 10–50% | 15% |
 
-Operator input expiry (250 ms), the initial zero acknowledgment deadline (400 ms), and firmware watchdog (500 ms) are fixed. Disabling automatic re-ARM requires manual ARM after rover session loss. A video-only HOLD can still resume through READY within the original session.
+Operator input expiry (250 ms), the initial zero acknowledgment deadline (400 ms), and firmware watchdog (500 ms) are fixed. Disabling automatic re-ARM requires manual ARM after rover session loss. An already armed manual operator can keep driving if only video drops. Centering the stick sends zero output. Missing command acknowledgments send STOP by default. Enable HOLD and READY to use zero-output recovery with a fresh frame and a new outward stick input.
 
-The station loads `failsafe.json` from `OPENFPV_STATE_DIR`, the systemd state directory, or `$HOME/.local/state/openfpv-groundstation` in that order. Missing files use defaults. Invalid files prevent startup. The status API reports `failsafe`. Send `{"type":"configure","failsafe":{"video_stop_ms":5000,"hold_ack_ms":3000,"auto_rearm":true,"resume_percent":15}}` over the authenticated operator WebSocket. A `configured` reply includes the effective values and a result of `saved`, `invalid`, `busy` or `write_error`. Only a successful atomic replacement changes the active settings.
+The station loads `failsafe.json` from `OPENFPV_STATE_DIR`, the systemd state directory, or `$HOME/.local/state/openfpv-groundstation` in that order. Missing files use defaults. Settings saved before `hold_enabled` was added load with HOLD, READY and automatic re-ARM off. Invalid files prevent startup. The status API reports `failsafe`. Send `{"type":"configure","failsafe":{"video_stop_ms":5000,"hold_ack_ms":3000,"hold_enabled":false,"auto_rearm":false,"resume_percent":15}}` over the authenticated operator WebSocket. A `configured` reply includes the effective values and a result of `saved`, `invalid`, `busy` or `write_error`. Only a successful atomic replacement changes the active settings.
 
 The video panel remembers **Rotate 180°** and **Mirror** independently per browser. Set `VITE_OPENFPV_ROTATE_VIDEO=1` or `VITE_OPENFPV_MIRROR_VIDEO=1` when running `npm run build` to set either default for new browsers.
 
@@ -47,7 +48,7 @@ Toggle **OSD** to show or hide the overlay. Use **Settings → Video & OSD** to 
 
 The Linux service writes WebM clips to its private persistent state directory in `/var/lib/openfpv-groundstation`. Install Python 3 with PyGObject, GStreamer 1.0 introspection, and the base, good and bad plugin sets. Place `deploy/record.py` beside the server executable. The service unit sets `OPENFPV_RECORDINGS` to the writable directory. Keep this directory outside the web root.
 
-With operator access and live video, select **Record** and then **Stop recording**. Wait for **Saved to station**. The station records up to 20 fps with the orientation selected at start, without OSD. Optional microphone audio is encoded as Opus. Loss of the operator session or five seconds without new video finalizes the clip. Leave the station powered until saving finishes. An abrupt power cut can leave an incomplete .part file. Recording stops below 2 GiB free and never deletes older clips.
+With operator access and live video, select **Record** and then **Stop recording**. Wait for **Saved to station**. The station records up to 20 fps with the orientation selected at start, without OSD. Optional microphone audio is encoded as Opus. The clip continues across video gaps and browser control disconnects. The encoder repeats the last received image during a gap and resumes in the same file. The browser that started the clip retains permission to stop that recording after giving up driving control. Leave the station powered until saving finishes. An abrupt power cut can leave an incomplete .part file. Recording stops below 2 GiB free and never deletes older clips.
 
 Use **Recordings → Station recordings** to play or download clips. Other devices can enter the operator passphrase in the library for 30 minutes of read access without taking control. Playback in the console requires disarmed state. Recordings contain private data. Keep them out of Git.
 
@@ -100,14 +101,14 @@ Read the generated operator passphrase locally from `/etc/openfpv-groundstation/
 
 While disarmed, choose **ARM button** to bind a standard gamepad button (labels follow the F310/Xbox layout). The default is **START**. Select **Unassigned** to disable gamepad arming. The browser remembers this setting. With a fresh video feed, operator access, window focus and the left stick centered, release the button and then hold it for 0.6 seconds. Release the button and press it again to cancel ARM immediately, including during recovery.
 
-The following timing and recovery behavior assumes the default settings. **Video loss can leave driving enabled for up to five seconds.** Maintain direct sight of the rover and keep a motor power cutoff available. After 500 ms without a fresh displayed frame, VIDEO LOST shows the remaining time. If drive confirmations and browser inputs continue, the latest stick commands still apply until five seconds from station receipt of the last displayed frame. This grace period does not apply to initial ARM, snapshots or recording.
+The following timing and recovery behavior assumes the default settings. When the displayed video becomes stale, the browser warns that manual control is still active. The stick continues to control an armed rover while the operator input and vehicle acknowledgments are current. Center the stick to send zero output, or use STOP. Initial ARM still requires fresh video. Live return-to-home applies its separate video timeout.
 
-- **HOLD** sends zero PWM at the five-second limit or when drive confirmations age to 400 ms.
+- The default sends STOP when drive confirmations age to 400 ms. With HOLD and READY enabled, **HOLD** sends zero PWM at that deadline.
 - **RECONNECTING** retains driving permission only in the same operator connection. The station requests STOP and negotiates a fresh rover session after link failure, including loss of the first zero acknowledgment for 400 ms or later zero acknowledgments for 3 s. The rover still disarms on Wi-Fi loss or watchdog expiry.
 - **READY** requires both a displayed frame and an acknowledged zero command under 200 ms old. The current stick position becomes the baseline. Move outward by 15% of axis travel to drive. Returning toward center updates the baseline without starting motion. Full deflection may require backing off slightly before moving outward.
 - STOP, Escape, the assigned button, loss of focus, controller disconnect, input timeout (250 ms) or losing the operator connection revoke permission. Reconnecting a browser or restarting the station requires manual ARM.
 
-The status API and control ticks add `hold`, `reconnecting` and `ready` control states. Operator ticks include `video_remaining_ms` during the video warning and null otherwise.
+The status API and control ticks report `hold`, `reconnecting` and `ready` control states.
 
 Adjust the starting PWM and throttle curve while disarmed. The browser remembers those settings and submits them at ARM. The station caps requests at `OPENFPV_MAX_PWM`, ramps increases, and commands zero immediately at neutral. Station defaults are configurable with `OPENFPV_START_PWM` (0 by default) and `OPENFPV_THROTTLE_CURVE` (1.0 by default).
 

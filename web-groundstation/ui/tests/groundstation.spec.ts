@@ -2,6 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createSocket, type Socket } from 'node:dgram'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
+import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -20,6 +22,7 @@ let messages: string[]
 let stream: NodeJS.Timeout | undefined
 let invalidateSession = false
 let acknowledgeDrive = true
+let acknowledgeZeroOnly = false
 let holdChallenge = false
 let answerChallenge: (() => void) | undefined
 let failure = ''
@@ -60,7 +63,9 @@ test.beforeAll(async () => {
       reply('ERR SESSION ' + request + ' ' + command.split(' ')[2])
       return
     }
-    if (name === 'DRIVE' && acknowledgeDrive) reply('OK DRIVE ' + session + ' ' + command.split(' ')[2])
+    if (name === 'DRIVE' && (acknowledgeDrive || acknowledgeZeroOnly && command.endsWith(' 0 0'))) {
+      reply('OK DRIVE ' + session + ' ' + command.split(' ')[2])
+    }
   })
   await new Promise<void>(resolve => udp.bind(8888, fakeRover, resolve))
   let binary = join(root, 'target/release/openfpv-groundstation')
@@ -75,7 +80,7 @@ test.beforeAll(async () => {
       OPENFPV_RTH: process.env.TEST_RTH_LIVE === '1' ? 'enabled' : '', OPENFPV_DECLINATION_DEG: '0', OPENFPV_COMPASS: '{"calibration":[0,0,1,1]}',
       OPENFPV_STATE_DIR: scratch, ...(testArchive ? { OPENFPV_RECORDINGS: scratch } : {}), OPENFPV_LISTEN: address + ':18443', OPENFPV_ROVER_IP: fakeRover,
       OPENFPV_TLS_CERT: cert, OPENFPV_TLS_KEY: key, OPENFPV_PASSPHRASE_FILE: password,
-      OPENFPV_UI: join(root, 'ui/dist'), OPENFPV_MAX_PWM: '35',
+      OPENFPV_UI: join(root, 'ui/dist'), OPENFPV_MAX_PWM: '35', OPENFPV_CONTROL_SOCKET: join(scratch, 'rover.sock'),
     }, stdio: ['ignore', 'ignore', 'pipe'],
   })
   app.stderr!.on('data', data => { failure += data.toString() })
@@ -126,6 +131,68 @@ async function japanese(page: Page) {
   await page.getByRole('combobox', {name: 'Language'}).selectOption('ja')
   await page.getByRole('button', {name: '操縦', exact: true}).click()
 }
+
+test('browser reconnect leaves an agent in control and explicit login takes over', async ({page}) => {
+  await page.goto(origin)
+  await japanese(page)
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 32
+    return canvas.toDataURL('image/jpeg').split(',')[1]
+  })
+  video(Buffer.from(jpeg, 'base64'))
+  const client = createConnection(join(scratch, 'rover.sock'))
+  const lines = createInterface({input: client})[Symbol.asyncIterator]()
+  async function call(method: string) {
+    client.write(JSON.stringify({method}) + '\n')
+    return JSON.parse((await lines.next()).value)
+  }
+  try {
+    await expect.poll(async () => (await call('camera_snapshot')).result?.live).toBe(true)
+    expect((await call('arm')).ok).toBe(true)
+    const rejected = await page.evaluate(secret => new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(`wss://${location.host}/ws/control`)
+      ws.onopen = () => ws.send(JSON.stringify({type: 'login', passphrase: secret}))
+      ws.onmessage = event => {
+        const result = JSON.parse(event.data)
+        ws.close()
+        resolve(result.code)
+      }
+      ws.onerror = () => reject(new Error('login socket failed'))
+    }), passphrase)
+    expect(rejected).toBe('busy')
+    expect((await call('status')).result.authorized).toBe(true)
+    await login(page)
+    await expect.poll(async () => (await call('status')).result.owner).toBe('manual')
+    expect((await call('status')).result.authorized).toBe(false)
+    expect(messages.some(command => command.startsWith('DRIVE '))).toBe(false)
+  } finally {
+    client.destroy()
+    clearInterval(stream)
+    await expect.poll(async () => (await page.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
+  }
+})
+
+test('trusted kiosk retries a busy login without taking control from an agent', async ({page}) => {
+  let attempts = 0
+  await page.addInitScript(() => sessionStorage.setItem('openfpv-field', 'test-field-key'))
+  await page.routeWebSocket('**/ws/control', ws => {
+    ws.onMessage(message => {
+      const login = JSON.parse(String(message))
+      expect(login).toMatchObject({type: 'field_resume', takeover: false})
+      attempts++
+      if (attempts === 1) {
+        ws.send(JSON.stringify({type: 'error', code: 'busy'}))
+        ws.close()
+      } else {
+        ws.send(JSON.stringify({type: 'tick', state: 'idle', tick: 1, stop_ack: null}))
+      }
+    })
+  })
+  await page.goto(origin)
+  await expect.poll(() => attempts).toBe(2)
+  await expect(page.getByRole('button', {name: 'STOP', exact: true})).toBeEnabled()
+})
 
 test('English default, offline translations and per-browser persistence', async ({page}) => {
   test.skip(testArchive)
@@ -286,7 +353,7 @@ test('shows live data, grants one operator, and stops before rearming', async ({
     }
     socket.addEventListener('message', handler)
     socket.send(JSON.stringify({ type: 'configure', failsafe: {
-      video_stop_ms: value, hold_ack_ms: 1000, resume_percent: 25, auto_rearm: true,
+      video_stop_ms: value, hold_ack_ms: 1000, resume_percent: 25, hold_enabled: true, auto_rearm: true,
     }}))
   }), ms)
   expect(await trySave(5100)).toBe('invalid')
@@ -295,27 +362,35 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   const stopTime = page.locator('#video_stop_ms')
   await stopTime.press('Home')
   await page.locator('.language select').selectOption('en')
-  await expect(page.getByText('Video loss timeout', {exact:false})).toBeVisible()
+  await expect(page.getByText('RTH video loss timeout', {exact:false})).toBeVisible()
   await expect(stopTime).toHaveValue('500')
   expect(await trySave(5100)).toBe('invalid')
   await expect(stopTime).toHaveValue('500')
   await page.locator('.language select').selectOption('ja')
+  const enableHold = page.getByLabel('HOLD・READYを使う')
+  const enableRearm = page.getByLabel('通信復旧時に自動で再ARM')
+  await expect(enableHold).not.toBeChecked()
+  await expect(enableRearm).toBeDisabled()
+  await enableHold.check()
   await page.locator('#hold_ack_ms').press('Home')
   await page.locator('#resume_percent').press('End')
-  await page.getByLabel('通信復旧時に自動で再ARM').uncheck()
+  await enableHold.uncheck()
   await nav('基地局に保存').click()
   await expect(page.getByText(/次のARMから適用/)).toBeVisible()
   expect(JSON.parse(readFileSync(join(scratch, 'failsafe.json'), 'utf8'))).toEqual({
-    video_stop_ms: 500, hold_ack_ms: 400, auto_rearm: false, resume_percent: 50,
+    video_stop_ms: 500, hold_ack_ms: 400, hold_enabled: false, auto_rearm: false, resume_percent: 50,
   })
   await nav('操縦').click()
   await nav('ARM').click()
   await expect(page.getByText('操縦許可', { exact: true })).toBeVisible()
   clearInterval(stream)
-  await expect(page.getByText('HOLD・出力ゼロ指令')).toBeVisible({ timeout: 1800 })
+  await expect(page.getByText('映像途絶・手動操作は有効')).toBeVisible({timeout: 1800})
   const manual = messages.length
-  invalidateSession = true
+  acknowledgeDrive = false
   await expect.poll(() => messages.slice(manual).includes('STOP')).toBe(true)
+  await expect(page.getByText('HOLD・出力ゼロ指令')).toHaveCount(0)
+  await expect(page.getByText('READY・スティック操作待ち')).toHaveCount(0)
+  acknowledgeDrive = true
   video(frame)
   await expect(nav('ARM')).toBeEnabled()
   await sleep(400)
@@ -326,6 +401,13 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   await nav('基地局に保存').click()
   await expect(stopTime).toHaveValue('5000')
   await expect(page.getByText(/次のARMから適用/)).toBeVisible()
+  await expect(enableHold).not.toBeChecked()
+  await expect(enableRearm).not.toBeChecked()
+  await enableHold.check()
+  await enableRearm.check()
+  await nav('基地局に保存').click()
+  await expect(page.getByText(/次のARMから適用/)).toBeVisible()
+
   const minimum = page.getByLabel('始動 PWM')
   const curve = page.getByLabel('カーブ')
   await expect(minimum).toBeEnabled()
@@ -377,7 +459,6 @@ test('shows live data, grants one operator, and stops before rearming', async ({
   const startButton = (pressed: boolean) => page.evaluate(value => {
     (window as unknown as { setStart(value: boolean): void }).setStart(value)
   }, pressed)
-  const hold = page.getByText('HOLD・出力ゼロ指令')
   const ready = page.getByText('READY・スティック操作待ち')
   const reconnecting = page.getByText('車体に再接続中', { exact: true })
   const driving = page.getByText('操縦許可', { exact: true })
@@ -387,31 +468,36 @@ test('shows live data, grants one operator, and stops before rearming', async ({
     expect(drives.every(m => m.endsWith(' 0 0'))).toBe(true)
   }
   const loss = Date.now()
-  await expect(page.getByText(/VIDEO LOST ・ 操作有効/)).toBeVisible()
+  const warning = page.getByText('映像途絶・手動操作は有効')
+  await expect(warning).toBeVisible()
   expect((await context.request.get(origin + '/api/v1/snapshot.jpg')).status()).toBe(503)
-  await sleep(Math.max(0, loss + 4100 - Date.now()))
+  await sleep(Math.max(0, loss + 5300 - Date.now()))
   await expect(driving).toBeVisible()
+  const neutralAt = messages.length
+  await setStick(0)
+  await expect.poll(() => messages.slice(neutralAt).some(m => m.endsWith(' 0 0'))).toBe(true)
+  const resumeAt = messages.length
   await setStick(0.5)
+  await expect.poll(() => messages.slice(resumeAt).some(m => m.endsWith(' 35 -35'))).toBe(true)
+  expect(messages.slice(neutralAt).some(m => /^(STOP|ARM)/.test(m))).toBe(false)
   video(frame)
-  await expect(page.getByText(/VIDEO LOST ・ 操作有効/)).toBeHidden()
-  await expect(driving).toBeVisible()
-  await sleep(250)
-  clearInterval(stream)
-  await expect(hold).toBeVisible({ timeout: 7000 })
+  await expect(warning).toBeHidden()
+
+  // Drop motion acknowledgments while good video continues, then accept zero.
   const paused = messages.length
-  await sleep(250)
+  acknowledgeZeroOnly = true
   acknowledgeDrive = false
-  await sleep(2100)
-  await expect(hold).toBeVisible()
-  acknowledgeDrive = true
-  video(frame)
   await expect(ready).toBeVisible()
+  acknowledgeDrive = true
+  acknowledgeZeroOnly = false
   await setStick(0.53)
   await sleep(150)
   await setStick(0.25)
   await sleep(200)
   await expect(ready).toBeVisible()
-  zeroOnly(paused)
+  const firstZero = messages.findIndex((m, i) => i >= paused && m.endsWith(' 0 0'))
+  expect(firstZero).toBeGreaterThanOrEqual(paused)
+  zeroOnly(firstZero)
   expect(messages.slice(paused).some(m => /^(STOP|ARM)/.test(m))).toBe(false)
   await setStick(0.5)
   await expect(driving).toBeVisible()
@@ -504,10 +590,26 @@ test('station archive records, plays and downloads over HTTPS', async ({ page })
   await page.locator('.language select').selectOption('de')
   await expect(page.locator('.timer')).toBeVisible()
   await page.locator('.language select').selectOption('ja')
-  await sleep(1000)
   await navigate('録画')
   await expect(page.locator('.timer')).not.toHaveText('● REC 00:00:00')
+  const archiveStatus = async () => (await (await page.request.get(origin + '/api/v1/status')).json()).archive
+  const original = (await archiveStatus()).name
+  clearInterval(stream)
+  await expect(page.getByText('録画継続中・映像復帰待ち')).toBeVisible()
+  await sleep(5500)
+  expect((await archiveStatus()).name).toBe(original)
+  await expect(stop).toBeEnabled()
+  await navigate('設定')
+  await page.getByRole('button', {name: '操縦権を手放す'}).click()
+  await navigate('録画')
+  expect((await archiveStatus()).name).toBe(original)
+  await expect(stop).toBeEnabled()
+  video(Buffer.from(jpeg, 'base64'))
+  await expect(page.getByText('録画継続中・映像復帰待ち')).toBeHidden()
+  expect((await archiveStatus()).name).toBe(original)
   await stop.click()
+  await page.locator('#archive-pass').fill(passphrase)
+  await page.getByRole('button', {name: '録画一覧を開く'}).click()
   await expect(page.getByRole('button', { name: '再生' }), failure).toBeVisible({ timeout: 12000 })
   await page.getByRole('button', { name: '再生' }).click()
   await expect.poll(() => page.locator('video').evaluate(v => v.videoWidth)).toBe(300)

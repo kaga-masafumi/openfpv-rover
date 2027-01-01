@@ -7,6 +7,8 @@ use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
 pub struct Failsafe {
     pub video_stop_ms: u64,
     pub hold_ack_ms: u64,
+    #[serde(default)]
+    pub hold_enabled: bool,
     pub auto_rearm: bool,
     pub resume_percent: u8,
 }
@@ -16,13 +18,19 @@ impl Default for Failsafe {
         Self {
             video_stop_ms: 5000,
             hold_ack_ms: 3000,
-            auto_rearm: true,
+            hold_enabled: false,
+            auto_rearm: false,
             resume_percent: 15,
         }
     }
 }
 
 impl Failsafe {
+    pub fn normalized(mut self) -> Self {
+        self.auto_rearm &= self.hold_enabled;
+        self
+    }
+
     pub fn valid(&self) -> bool {
         (500..=5000).contains(&self.video_stop_ms)
             && (400..=3000).contains(&self.hold_ack_ms)
@@ -53,9 +61,9 @@ impl Settings {
 
     fn open(directory: PathBuf) -> Result<Self> {
         let config = match fs::read(directory.join("failsafe.json")) {
-            Ok(bytes) => {
-                serde_json::from_slice::<Failsafe>(&bytes).context("invalid failsafe.json")?
-            }
+            Ok(bytes) => serde_json::from_slice::<Failsafe>(&bytes)
+                .context("invalid failsafe.json")?
+                .normalized(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Failsafe::default(),
             Err(e) => return Err(e.into()),
         };
@@ -70,6 +78,7 @@ impl Settings {
 
     // Called only by the single idle operator, outside the control loop's runtime thread.
     pub fn save(&self, config: Failsafe) -> Result<()> {
+        let config = config.normalized();
         if !config.valid() {
             bail!("invalid failsafe settings")
         }
@@ -100,6 +109,21 @@ impl Settings {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_auto_rearm_does_not_opt_into_hold() {
+        let legacy: Failsafe = serde_json::from_str(
+            r#"{"video_stop_ms":5000,"hold_ack_ms":3000,"resume_percent":15,"auto_rearm":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.normalized(), Failsafe::default());
+        let explicit = Failsafe {
+            hold_enabled: true,
+            auto_rearm: true,
+            ..legacy
+        };
+        assert_eq!(explicit.normalized(), explicit);
+    }
+
+    #[test]
     fn validate_and_reload() {
         let dir = env::temp_dir().join(format!("rover-settings-{:016x}", rand::random::<u64>()));
         let store = Settings::open(dir.clone()).unwrap();
@@ -107,6 +131,7 @@ mod tests {
         let config = Failsafe {
             video_stop_ms: 500,
             hold_ack_ms: 400,
+            hold_enabled: false,
             auto_rearm: false,
             resume_percent: 50,
         };

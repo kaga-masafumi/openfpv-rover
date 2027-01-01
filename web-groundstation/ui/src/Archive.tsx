@@ -8,6 +8,8 @@ export type ArchiveStatus = {
   finishing: boolean
   mic: boolean
   sound: boolean
+  can_stop?: boolean
+  video_waiting?: boolean
   notice: string
 }
 
@@ -21,13 +23,14 @@ export function StationRecord({ state, token, live, rotated, mirrored, mic }: {
   const { t } = useLanguage()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const allowed = !!token || (!!state.name && state.can_stop)
   async function toggle() {
-    if (!token || busy) return
+    if (!allowed || busy) return
     setBusy(true)
     setError('')
     try {
       const res = await fetch(api + (state.name ? '/stop' : '/start'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenFPV-Operator': token },
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { 'X-OpenFPV-Operator': token } : {}) },
         body: JSON.stringify({ rotated, mirrored, mic }), signal: AbortSignal.timeout(5000),
       })
       if (res.status === 403) setError('録画操作が拒否されました。操縦権と接続先を確認してください。')
@@ -42,9 +45,10 @@ export function StationRecord({ state, token, live, rotated, mirrored, mic }: {
   }
   return <>
     <button className={'secondary' + (state.name ? ' recording' : '')}
-      disabled={busy || !token || state.finishing || (!state.name && !live)} onClick={toggle}>
+      disabled={busy || !allowed || state.finishing || (!state.name && !live)} onClick={toggle}>
       {state.finishing ? t('保存中…') : state.name ? t('録画停止') : t('録画開始')}
     </button>
+    {state.video_waiting && <span role="status">{t('録画継続中・映像復帰待ち')}</span>}
     {error && <span className="error" role="alert">{t(error)}</span>}
   </>
 }

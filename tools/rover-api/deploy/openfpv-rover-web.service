@@ -1,0 +1,9 @@
+[Unit]
+Description=OpenFPV browser proxy to the ground station
+Requires=openfpv-groundstation.service
+After=openfpv-groundstation.service
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:18443

@@ -27,7 +27,7 @@ type Status = {
   pwm: [number, number] | null
   pwm_age_ms: number | null
 }
-type Tick = { compass?: CompassState; rth?: ReturnState; stop_reason: string | null; video_remaining_ms: number | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; stop_ack: number | null }
+type Tick = { compass?: CompassState; rth?: ReturnState; stop_reason: string | null; field_key?: string; audio_key?: string; type: 'tick'; tick: number; state: Control; stop_ack: number | null }
 type ControlError = { field_key?: string; type: 'error'; code: 'unauthorized' | 'busy' }
 
 function websocket(path: string) {
@@ -107,7 +107,6 @@ function Groundstation() {
   const liveControl = useRef<Control>('idle')
   const [status, setStatus] = useState<Status | null>(null)
   const [imageAge, setImageAge] = useState(Infinity)
-  const [remaining, setRemaining] = useState<number | null>(null)
   const [control, setControl] = useState<Control>('idle')
   const fieldKey = useRef('')
   const [field, setField] = useState(location.hash.startsWith('#field='))
@@ -145,6 +144,7 @@ function Groundstation() {
   const [showGps,setShowGps] = useState(false)
   const [gpsLog,setGpsLog] = useState(false)
   const [withMic, setWithMic] = useState(false)
+  const lastArchive = useRef<ArchiveStatus | null>(null)
   const recording = useVideoRecording(orientation, audioKey)
   const recordFrame = recording.draw
   useEffect(() => {
@@ -256,7 +256,9 @@ function Groundstation() {
       try {
         const response = await fetch('/api/v1/status', { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2000)]) })
         if (!response.ok) throw new Error(String(response.status))
-        setStatus(await response.json() as Status)
+        const current = await response.json() as Status
+        lastArchive.current = current.archive ?? null
+        setStatus(current)
       } catch {
         if (!abort.signal.aborted) setStatus(null)
       }
@@ -329,11 +331,12 @@ function Groundstation() {
     return () => window.clearTimeout(timer)
   }, [])
 
-  function login(local = false, ticket?: string) {
+  function login(local = false, ticket?: string, takeover = !local, busyAttempts = 0) {
     if (operator.current || (!local && !passphrase)) return
     window.clearTimeout(retryControl.current)
     released.current = false
     let retry = local
+    let nextBusyAttempts = busyAttempts
     let stopping = false
     let padId: string | null = null
     const socket = websocket('/ws/control')
@@ -342,8 +345,8 @@ function Groundstation() {
     setReply(false)
     setAccess('connecting')
     socket.onopen = () => {
-      const auth = ticket ? { type: 'field_login', ticket }
-        : local ? { type: 'field_resume', key: fieldKey.current } : { type: 'login', passphrase }
+      const auth = ticket ? { type: 'field_login', ticket, takeover }
+        : local ? { type: 'field_resume', key: fieldKey.current, takeover } : { type: 'login', passphrase, takeover }
       socket.send(JSON.stringify(auth))
       setPassphrase('')
     }
@@ -360,7 +363,10 @@ function Groundstation() {
         try { sessionStorage.setItem('openfpv-field', value.field_key) } catch { /* memory only */ }
       }
       if (value.type === 'error') {
-        retry = false
+        // A reloaded kiosk can race its previous connection's STOP cleanup.
+        // Automatic retries never preempt an agent or another operator.
+        retry = local && !takeover && value.code === 'busy' && busyAttempts < 2
+        nextBusyAttempts = busyAttempts + 1
         setError(value.code === 'busy' ? '別の端末が操縦権を持っています。' : local ? '自動接続の期限が切れました。アプリを開き直してください。' : 'パスフレーズが一致しません。')
         return
       }
@@ -368,15 +374,14 @@ function Groundstation() {
       const snapshot = value.rth
       if (snapshot) setRth(prev => ({...snapshot, path: snapshot.path ? [...(prev?.path ?? []).slice(0,snapshot.offset ?? 0), ...snapshot.path] : prev?.path}))
       if (value.audio_key) setAudioKey(value.audio_key)
+      nextBusyAttempts = 0
       setAccess('operator')
       if (value.state === 'armed' && liveControl.current !== 'armed') setStopNote('')
       if (active(liveControl.current) && !active(value.state)) {
-        const stale = performance.now() - drawn.current.at >= 500
-        setStopNote(note => note || value.stop_reason || (stale ? '解除時に映像が途切れていました' : '基地局で ARM 解除（原因未特定）'))
+        setStopNote(note => note || value.stop_reason || '基地局で ARM 解除（原因未特定）')
       }
       liveControl.current = value.state
       setControl(value.state)
-      setRemaining(value.video_remaining_ms ?? null)
       setReply(value.stop_ack !== null && value.stop_ack < 1500 && !active(value.state))
       const pad = padIndex.current === null ? gamepad() : selectedGamepad(padIndex.current)
       if (value.state === 'idle') stopping = false
@@ -437,13 +442,12 @@ function Groundstation() {
       if (retry && !released.current) {
         setAccess('connecting')
         setError('操縦接続を復旧中です。復旧後は中立に戻して再度 ARM してください。')
-        retryControl.current = window.setTimeout(() => login(true), 900)
+        retryControl.current = window.setTimeout(() => login(true, undefined, false, nextBusyAttempts), 900)
       } else {
         setWithMic(false)
         setAccess('viewer')
       }
       setControl('idle')
-      setRemaining(null)
       setReply(false)
     }
   }
@@ -459,7 +463,7 @@ function Groundstation() {
     armProfile.current = canArm && status?.connected ? profile : null
     if (!armProfile.current) armButton.reset()
   })
-  const archive = status?.archive
+  const archive = status ? status.archive : lastArchive.current
   const isRecording = archive ? !!archive.name : recording.phase === 'recording'
   const signal = status?.rssi_age_ms != null && status.rssi_age_ms < 3000 ? status.rssi_dbm : null
   const pwm = status?.pwm_age_ms != null && status.pwm_age_ms < 3000 ? status.pwm : null
@@ -505,7 +509,7 @@ function Groundstation() {
               signal={status?.connected ? signal : null} motors={status?.connected ? pwm : null}
               age={imageAge} recording={isRecording} operator={access === 'operator'}
             />}
-            {visibleControl === 'armed' && remaining !== null && <strong className="video-hold" role="status">{t('VIDEO LOST ・ 操作有効 ・ 停止まで {n} 秒', decimal(remaining / 1000))}</strong>}
+            {visibleControl === 'armed' && !videoFresh && rth?.mode !== 'live' && <strong className="video-hold" role="status">{t('映像途絶・手動操作は有効')}</strong>}
             {visibleControl === 'hold' && <strong className="video-hold">{t('HOLD ・ 映像と車体応答を確認中')}</strong>}
             {visibleControl === 'reconnecting' && <strong className="video-hold">{t('RECONNECTING ・ 再接続待ち')}</strong>}
             {visibleControl === 'ready' && <strong className="video-hold">{t('READY ・ スティックを新たに倒すと発進')}</strong>}
@@ -581,7 +585,7 @@ function Groundstation() {
             {recording.message && <span role="status">{t(recording.message)}</span>}
             {!archive && !recording.supported && <span>{t('このブラウザは録画に対応していません。')}</span>}
             </div>
-            {!audioKey && archive && <p className="hint">{t('録画の開始には操縦画面で操縦権を取得してください。')}</p>}
+            {!audioKey && archive && !archive.name && <p className="hint">{t('録画の開始には操縦画面で操縦権を取得してください。')}</p>}
           </>}
         </section>
         {page === '操縦' && <div className="access">
@@ -593,7 +597,7 @@ function Groundstation() {
           </>
             : field ? (
               <button className="secondary" disabled={access === 'connecting' || !status?.control_available}
-                onClick={() => login(true)}>{access === 'connecting' ? t('操縦権に接続中…') : t('操縦権を取得')}</button>
+                onClick={() => login(true, undefined, true)}>{access === 'connecting' ? t('操縦権に接続中…') : t('操縦権を取得')}</button>
             ) : (
               <form onSubmit={event => { event.preventDefault(); login() }}>
                 <label htmlFor="passphrase">{t('操縦用パスフレーズ')}</label>

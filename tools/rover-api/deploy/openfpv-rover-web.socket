@@ -1,0 +1,10 @@
+[Unit]
+Description=OpenFPV browser HTTPS access
+Requires=openfpv-groundstation-ap.service
+After=openfpv-groundstation-ap.service
+
+[Socket]
+ListenStream=10.42.0.1:8443
+
+[Install]
+WantedBy=sockets.target

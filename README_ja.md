@@ -44,6 +44,8 @@
 
 ## Web 基地局
 
+[ブラウザから独立したローバー操縦API](tools/rover-api/README_ja.md)では、短い移動、カメラ、GPSの読み取り、座標移動PoCをCLIやCodexから試せます。
+
 ![操縦画面と合成テスト映像](doc/images/drive.png)
 
 *Web操縦画面の表示例。映像と通信値は模擬データです。*

@@ -26,3 +26,13 @@ jobs:
           cp include/wifi_config.h.example include/wifi_config.h
           printf '\n#define CONTROL_SOURCE_IP "192.0.2.1"\n#define UDP_TARGET_IP "192.0.2.1"\n' >> include/wifi_config.h
           .venv/bin/pio run -j 2
+  station-api:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run ground-station unit tests
+        run: cargo test --locked --manifest-path web-groundstation/Cargo.toml
+      - name: Run the rover API against a simulated vehicle
+        run: |
+          cargo build --locked --manifest-path web-groundstation/Cargo.toml
+          python3 tools/rover-api/test_headless.py -v

@@ -8,7 +8,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::time::{Instant, timeout};
 
-use crate::{App, ControlState, Rover, age_ms, video::VIDEO_AGE};
+use crate::{App, ControlState, Rover, age_ms};
 
 const INPUT_AGE: Duration = Duration::from_millis(250);
 const ARM_VIDEO_AGE: Duration = Duration::from_millis(350);
@@ -41,12 +41,18 @@ enum Client {
     },
     FieldLogin {
         ticket: String,
+        #[serde(default)]
+        takeover: bool,
     },
     FieldResume {
         key: String,
+        #[serde(default)]
+        takeover: bool,
     },
     Login {
         passphrase: String,
+        #[serde(default)]
+        takeover: bool,
     },
     Compass {
         request: calibration::Action,
@@ -82,7 +88,7 @@ async fn send(socket: &mut WebSocket, value: serde_json::Value) -> Result<(), ()
 }
 
 #[derive(Default)]
-enum Gate {
+pub(crate) enum Gate {
     #[default]
     Idle,
     Pending {
@@ -109,7 +115,7 @@ impl Gate {
         }
     }
 
-    fn reply(&mut self, message: &str) -> Option<String> {
+    pub(crate) fn reply(&mut self, message: &str) -> Option<String> {
         let parts: Vec<_> = message.split_ascii_whitespace().collect();
         match (self, parts.as_slice()) {
             (Gate::Pending { request, token, .. }, ["CHALLENGE", id, challenge])
@@ -305,7 +311,7 @@ impl Operator {
     // Cancel the old lease before a fresh challenge. Only link failures
     // preserve intent. Explicit STOP and operator loss always discard it.
     async fn reconnect(&mut self, rover: &Rover, reason: &'static str) {
-        if self.rth.live() || !self.settings.auto_rearm {
+        if self.rth.live() || !self.settings.hold_enabled || !self.settings.auto_rearm {
             self.stop(rover, reason).await;
             return;
         }
@@ -340,8 +346,13 @@ impl Operator {
         if self.hold.is_some() || !matches!(self.gate, Gate::Armed { .. }) {
             return None;
         }
-        let (_, frame) = self.last_input?;
-        Some((frame + self.settings.video_stop()).min(self.last_ack? + FIRST_ZERO_TIMEOUT))
+        let feedback_deadline = self.last_ack? + FIRST_ZERO_TIMEOUT;
+        if self.rth.live() {
+            let (_, frame) = self.last_input?;
+            Some((frame + self.settings.video_stop()).min(feedback_deadline))
+        } else {
+            Some(feedback_deadline)
+        }
     }
 
     fn drive(&mut self, now: Instant, axes: (f32, f32), limit: u8) -> String {
@@ -381,13 +392,6 @@ impl Operator {
         *pwm = (left, right);
         *updated = now;
         format!("DRIVE {token} {next} {left} {right}")
-    }
-
-    fn video_remaining(&self, now: Instant) -> Option<u64> {
-        let (_, frame) = self.last_input?;
-        let age = now.duration_since(frame);
-        (matches!(self.gate, Gate::Armed { .. }) && self.hold.is_none() && age >= VIDEO_AGE)
-            .then(|| self.settings.video_stop().saturating_sub(age).as_millis() as u64)
     }
 
     fn acknowledge(&mut self, reply: &str, now: Instant) {
@@ -434,11 +438,9 @@ impl Operator {
         self.ticks.clear();
         self.last_input = None;
         self.hold = None;
-        if self.stop.is_none() {
-            self.stop = Some(Instant::now());
-            rover.stop_ack.send_replace(None);
-            rover.stop().await;
-        }
+        self.stop = Some(Instant::now());
+        rover.stop_ack.send_replace(None);
+        rover.stop().await;
     }
 
     fn state(&self) -> ControlState {
@@ -467,22 +469,35 @@ pub async fn serve(mut socket: WebSocket, app: App) {
         return;
     };
     let mut field_key = None;
-    let authorized = match login {
-        Client::Login { passphrase } => {
-            bool::from(passphrase.as_bytes().ct_eq(app.passphrase.as_bytes()))
-        }
-        Client::FieldLogin { ticket } if app.tickets.consume(&ticket) => {
+    let (authorized, takeover) = match login {
+        Client::Login {
+            passphrase,
+            takeover,
+        } => (
+            bool::from(passphrase.as_bytes().ct_eq(app.passphrase.as_bytes())),
+            takeover,
+        ),
+        Client::FieldLogin { ticket, takeover } if app.tickets.consume(&ticket) => {
             field_key = Some(app.tickets.issue());
-            true
+            (true, takeover)
         }
-        Client::FieldResume { key } => app.tickets.resume(&key),
-        _ => false,
+        Client::FieldResume { key, takeover } => (app.tickets.resume(&key), takeover),
+        _ => (false, false),
     };
     if !authorized {
         let _ = send(&mut socket, json!({"type":"error","code":"unauthorized"})).await;
         return;
     }
-    let Ok(_lease) = app.operator.try_acquire() else {
+    let lease = if takeover && app.rover_api.agent_present() {
+        app.rover_api.intervene();
+        timeout(Duration::from_secs(2), app.operator.acquire())
+            .await
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        app.operator.try_acquire().ok()
+    };
+    let Some(_lease) = lease else {
         let _ = send(
             &mut socket,
             json!({"type":"error","code":"busy","field_key":field_key}),
@@ -491,6 +506,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
         return;
     };
     let mut replies = app.rover.replies.subscribe();
+    let mut api_stop = app.rover_api.abort.subscribe();
     let mut shutdown = app.shutdown.clone();
     if *shutdown.borrow() {
         return;
@@ -522,11 +538,16 @@ pub async fn serve(mut socket: WebSocket, app: App) {
         tokio::select! {
             biased;
             _ = shutdown.changed() => break,
+            _ = api_stop.changed() => break,
             _ = tokio::time::sleep_until(deadline.unwrap_or(now)), if deadline.is_some() => {
                 let now = Instant::now();
                 if operator.input_expired(now) {continue}
                 if operator.rth.live() {
                     operator.stop(&app.rover,"RTH STOP").await;
+                    continue;
+                }
+                if !operator.settings.hold_enabled {
+                    operator.stop(&app.rover, "車体の操作応答が400 ms途絶").await;
                     continue;
                 }
                 operator.begin_hold(now);
@@ -537,9 +558,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
             }
             _ = ticks.tick() => {
                 if let Some(started) = operator.stop {
-                    if started.elapsed() >= WATCHDOG_SETTLE {
-                        operator.stop = None;
-                    } else if started.elapsed() >= STOP_RETRY {
+                    if (STOP_RETRY..WATCHDOG_SETTLE).contains(&started.elapsed()) {
                         app.rover.stop().await;
                     }
                 }
@@ -552,7 +571,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                 if live && result.is_err() {operator.stop(&app.rover,"RTH STOP").await;}
                 let mut info = json!({
                     "type":"tick", "tick":tick, "state":operator.state(), "video_hold":operator.hold.is_some(),
-                    "video_remaining_ms":operator.video_remaining(now), "stop_reason":operator.stop_reason, "stop_ack":app.rover.stop_ack.borrow().map(age_ms)
+                    "stop_reason":operator.stop_reason, "stop_ack":app.rover.stop_ack.borrow().map(age_ms)
                 });
                 if operator.calibration.busy() || tick % 3 == 1 {
                     let (book,ob)={
@@ -581,6 +600,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                         let result = if operator.active() || operator.stop.is_some() {
                             "busy"
                         } else if let Ok(next) = serde_json::from_value::<Failsafe>(failsafe) && next.valid() {
+                            let next = next.normalized();
                             let store = app.settings.clone();
                             if matches!(tokio::task::spawn_blocking(move ||store.save(next)).await, Ok(Ok(()))) {
                                 operator.settings = next;
@@ -630,11 +650,19 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                             operator.reconnect(&app.rover, "ARM確認中の映像途絶").await;
                             continue;
                         }
-                        if age >= operator.settings.video_stop() || previous.is_some_and(|t| now.duration_since(t) >= operator.settings.video_stop())
-                            || operator.last_ack.is_some_and(|t| now.duration_since(t) >= FIRST_ZERO_TIMEOUT)
-                        {
+                        let rth_video_lost = age >= operator.settings.video_stop()
+                            || previous.is_some_and(|at| now.duration_since(at) >= operator.settings.video_stop());
+                        if operator.rth.live() && rth_video_lost {
+                            operator.stop(&app.rover, "RTH STOP").await;
+                            continue;
+                        }
+                        if operator.last_ack.is_some_and(|at| now.duration_since(at) >= FIRST_ZERO_TIMEOUT) {
                             if operator.rth.live() {
                                 operator.stop(&app.rover,"RTH STOP").await;
+                                continue;
+                            }
+                            if !operator.settings.hold_enabled {
+                                operator.stop(&app.rover, "車体の操作応答が400 ms途絶").await;
                                 continue;
                             }
                             operator.begin_hold(now);
@@ -666,7 +694,7 @@ pub async fn serve(mut socket: WebSocket, app: App) {
                                     operator.stop(&app.rover,"RTH STOP").await;
                                     continue;
                                 }
-                                let Ok(guidance)=operator.rth.input(now,rth_hold && !paused,neutral) else {
+                                let Ok(guidance)=operator.rth.input(now,rth_hold && !paused && !rth_video_lost,neutral) else {
                                     operator.stop(&app.rover,"RTH STOP").await;
                                     continue;
                                 };
@@ -774,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn video_deadline_is_independent_of_snapshot_expiry() {
+    fn manual_hold_deadline_depends_on_vehicle_ack() {
         let start = Instant::now();
         let mut op = Operator {
             gate: Gate::Armed {
@@ -791,9 +819,8 @@ mod tests {
             last_ack: Some(start + Duration::from_millis(4900)),
             ..Default::default()
         };
-        assert_eq!(op.hold_deadline(), Some(start + Duration::from_secs(5)));
-        assert_eq!(op.video_remaining(start + VIDEO_AGE), Some(4500));
-        let now = start + op.settings.video_stop();
+        let now = start + Duration::from_millis(5300);
+        assert_eq!(op.hold_deadline(), Some(now));
         op.begin_hold(now);
         assert_eq!(op.drive(now, (0., 0.), 255), "DRIVE TEST 6 0 0");
         op.acknowledge("OK DRIVE OLD 6", now);

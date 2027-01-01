@@ -1,13 +1,24 @@
 // Optional local kiosk login. Linux verifies the caller's UID on the Unix socket.
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
 use subtle::ConstantTimeEq;
 use tokio::net::UnixListener;
 
 #[derive(Default)]
 pub struct Tickets {
     pending: Mutex<Option<(String, Instant)>>,
-    browser: Mutex<Option<String>>,
+    browser: Mutex<BrowserSession>,
+}
+
+#[derive(Default)]
+struct BrowserSession {
+    key: Option<String>,
+    store: Option<PathBuf>,
 }
 
 impl Tickets {
@@ -15,13 +26,20 @@ impl Tickets {
         self.browser
             .lock()
             .unwrap()
+            .key
             .as_ref()
             .is_some_and(|key| bool::from(key.as_bytes().ct_eq(supplied.as_bytes())))
     }
 
     pub fn issue(&self) -> String {
         let key = format!("{:032x}", rand::random::<u128>());
-        *self.browser.lock().unwrap() = Some(key.clone());
+        let mut browser = self.browser.lock().unwrap();
+        if let Some(path) = &browser.store
+            && let Err(error) = save_browser_key(path, &key)
+        {
+            eprintln!("Could not persist kiosk session: {error}");
+        }
+        browser.key = Some(key.clone());
         key
     }
 
@@ -37,7 +55,18 @@ impl Tickets {
         false
     }
 
-    pub fn start(self: &Arc<Self>) -> Result<()> {
+    fn restore_browser(&self, directory: &Path, uid: u32) {
+        let path = directory.join(format!("field-browser-{uid}"));
+        let key = fs::read_to_string(&path)
+            .ok()
+            .filter(|value| value.len() == 32 && value.bytes().all(|c| c.is_ascii_hexdigit()));
+        *self.browser.lock().unwrap() = BrowserSession {
+            key,
+            store: Some(path),
+        };
+    }
+
+    pub fn start(self: &Arc<Self>, directory: &Path) -> Result<()> {
         let Some(uid) = env::var_os("OPENFPV_FIELD_UID") else {
             return Ok(());
         };
@@ -45,6 +74,7 @@ impl Tickets {
         if uid == 0 {
             bail!("field account must be unprivileged");
         }
+        self.restore_browser(directory, uid);
         let path = "/run/openfpv-field/login.sock";
         match std::fs::remove_file(path) {
             Ok(()) => (),
@@ -71,5 +101,51 @@ impl Tickets {
             }
         });
         Ok(())
+    }
+}
+
+fn save_browser_key(path: &Path, key: &str) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let temporary = parent.join(format!(".field-browser-{:032x}", rand::random::<u128>()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(key.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kiosk_key_survives_restart_but_not_uid_change_or_reissue() {
+        let path = env::temp_dir().join(format!(
+            "openfpv-field-test-{:032x}",
+            rand::random::<u128>()
+        ));
+        let before = Tickets::default();
+        before.restore_browser(&path, 1001);
+        let key = before.issue();
+        let after = Tickets::default();
+        after.restore_browser(&path, 1001);
+        assert!(after.resume(&key));
+        after.restore_browser(&path, 1002);
+        assert!(!after.resume(&key));
+        after.restore_browser(&path, 1001);
+        let new_key = after.issue();
+        assert!(!after.resume(&key));
+        assert!(after.resume(&new_key));
+        fs::remove_dir_all(path).unwrap();
     }
 }

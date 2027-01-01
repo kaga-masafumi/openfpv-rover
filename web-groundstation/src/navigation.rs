@@ -2,6 +2,7 @@
 //! Observations only. This module has no command sender or motion authority.
 pub(crate) mod calibration;
 pub(crate) mod rth;
+pub(crate) mod waypoint;
 use super::*;
 use axum::extract::{OriginalUri, Path, Request};
 use serde::Deserialize;
@@ -343,6 +344,62 @@ impl History {
         }
         self.latest = Some((s, now));
     }
+    fn waypoint_sample(&self, sample: &Sample, age: u64) -> Result<waypoint::Fix, &'static str> {
+        let gps = &sample.gps;
+        let fix_age_ms = sample
+            .rover_ms
+            .saturating_add(age)
+            .saturating_sub(gps.update_ms.ok_or("no_current_gps_fix")?);
+        let accuracy = gps.horizontal_accuracy_m.ok_or("no_gps_accuracy")?;
+        if !gps.connected
+            || !gps.fix_valid
+            || gps.fix_type != Some(3)
+            || gps.satellites.unwrap_or(0) < 8
+            || !(0.001..=2.5).contains(&accuracy)
+            || fix_age_ms >= 1000
+        {
+            return Err("gps_fix_not_usable");
+        }
+        let position = waypoint::Goal {
+            lat: gps.lat_deg.ok_or("no_current_gps_fix")?,
+            lon: gps.lon_deg.ok_or("no_current_gps_fix")?,
+        };
+        if !position.valid() {
+            return Err("gps_position_out_of_range");
+        }
+        let profile = self.book.active;
+        let magnetic = sample
+            .magnetic_deg
+            .filter(|_| {
+                sample.mag_status == "ok" && sample.calibration == "xy" && profile.approved()
+            })
+            .ok_or("no_calibrated_heading")?;
+        let heading_deg =
+            (magnetic + profile.declination.ok_or("no_true_north_correction")?).rem_euclid(360.);
+        Ok(waypoint::Fix {
+            lat: position.lat,
+            lon: position.lon,
+            heading_deg,
+            horizontal_accuracy_m: accuracy,
+            fix_age_ms,
+            epoch: (sample.boot, gps.itow_ms.ok_or("no_gps_epoch")?),
+        })
+    }
+
+    pub(crate) fn waypoint_fix(&self, now: Instant) -> Result<waypoint::Fix, &'static str> {
+        let (sample, age) = self.current(now).ok_or("no_fresh_navigation_telemetry")?;
+        self.waypoint_sample(&sample, age)
+    }
+
+    pub(crate) fn api_gps(&self, now: Instant) -> serde_json::Value {
+        let (sample, age_ms) = self.current(now).unzip();
+        let fix = self.waypoint_fix(now);
+        serde_json::json!({
+            "gps": sample.map(|sample| sample.gps), "telemetry_age_ms": age_ms,
+            "navigation_fix": fix.ok(), "navigation_unavailable": fix.err(),
+        })
+    }
+
     fn current(&self, now: Instant) -> Option<(Sample, u64)> {
         let (s, t) = self.latest.as_ref()?;
         let age = now.duration_since(*t).as_millis() as u64;

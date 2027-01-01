@@ -1,11 +1,11 @@
 import { useLanguage } from './i18n'
 import { useState } from 'react'
 
-export type Failsafe = { video_stop_ms: number; hold_ack_ms: number; auto_rearm: boolean; resume_percent: number }
+export type Failsafe = { video_stop_ms: number; hold_ack_ms: number; hold_enabled: boolean; auto_rearm: boolean; resume_percent: number }
 export type ConfigReply = { type: 'configured'; result: 'saved' | 'busy' | 'invalid' | 'write_error'; failsafe: Failsafe }
-const defaults: Failsafe = { video_stop_ms: 5000, hold_ack_ms: 3000, auto_rearm: true, resume_percent: 15 }
+const defaults: Failsafe = { video_stop_ms: 5000, hold_ack_ms: 3000, hold_enabled: false, auto_rearm: false, resume_percent: 15 }
 const ranges = [
-  ['video_stop_ms', '映像途絶から停止まで', 500, 5000, 100, '映像だけが途切れた場合、この間は操作が有効です。'],
+  ['video_stop_ms', '帰還走行中の映像断タイムアウト', 500, 5000, 100, '実走行の帰還モードに適用します。手動操縦中は映像断だけでは停止しません。'],
   ['hold_ack_ms', 'HOLD中の応答待ち', 400, 3000, 100, '車体が最初のゼロ指令を受理した後の応答を待ちます。'],
   ['resume_percent', '復帰時のスティック操作量', 10, 50, 1, 'READY から再発進するために必要な新しい操作量です。'],
 ] as const
@@ -21,17 +21,20 @@ export function FailsafePanel({ current, editable, saving, message, save, clear 
   return <section className="panel safety">
     <h2>{t('フェイルセーフ')} <small>{t('基地局共通')}</small></h2>
     <fieldset disabled={!editable || saving}>
+      <label className="switch"><input type="checkbox" checked={!!values.hold_enabled}
+        onChange={e => change({ ...values, hold_enabled: e.target.checked, auto_rearm: e.target.checked && values.auto_rearm })} />{t('HOLD・READYを使う')}</label>
+      <p className="hint">{t('オフの場合は、車体応答が途絶えたらSTOPし、手動ARMを待ちます。')}</p>
       {ranges.map(([id, title, min, max, step, help]) =>
         <div className="slider" key={id}>
           <label htmlFor={id}>{t(title)}<strong>{id === 'resume_percent' ? values[id] + ' %' : decimal(values[id] / 1000) + ' ' + t('秒')}</strong></label>
-          <input type="range" id={id} min={min} max={max} step={step} value={values[id]}
+          <input type="range" id={id} min={min} max={max} step={step} value={values[id]} disabled={id !== 'video_stop_ms' && !values.hold_enabled}
             onChange={e => change({ ...values, [id]: e.target.valueAsNumber })} />
           <p className="hint">{t(help)}</p>
         </div>)}
       <div>
-        <label className="switch"><input type="checkbox" checked={values.auto_rearm}
+        <label className="switch"><input type="checkbox" checked={!!values.hold_enabled && values.auto_rearm} disabled={!values.hold_enabled}
           onChange={e => change({ ...values, auto_rearm: e.target.checked })} />{t('通信復旧時に自動で再ARM')}</label>
-        <p className="hint">{values.auto_rearm ? t('同じ操縦接続で車体を再ARMし、スティックの操作を待ちます。') : t('車体のARM失効後は、手動でARMしてください。')}</p>
+        <p className="hint">{values.hold_enabled && values.auto_rearm ? t('同じ操縦接続で車体を再ARMし、スティックの操作を待ちます。') : t('車体のARM失効後は、手動でARMしてください。')}</p>
       </div>
       <div className="save-row">
         <button className="secondary" onClick={() => change(defaults)}>{t('初期値に戻す')}</button>

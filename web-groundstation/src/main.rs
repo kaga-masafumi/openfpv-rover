@@ -3,6 +3,8 @@ mod audio;
 mod control;
 mod field;
 mod navigation;
+#[cfg(unix)]
+mod rover_api;
 mod settings;
 mod video;
 
@@ -44,6 +46,8 @@ struct App {
     archive: Arc<archive::Archive>,
     rover: Arc<Rover>,
     operator: Arc<Semaphore>,
+    rover_api: rover_api::Coordination,
+    gps_drive: Option<rover_api::GpsDriveConfig>,
     tickets: Arc<field::Tickets>,
     audio_key: watch::Sender<Option<String>>,
     passphrase: Arc<str>,
@@ -166,13 +170,13 @@ struct Status {
     pwm_age_ms: Option<u64>,
 }
 
-async fn status(State(app): State<App>) -> Json<Status> {
+async fn status(State(app): State<App>, headers: HeaderMap) -> Json<Status> {
     let rover = &app.rover;
     let pong = *rover.pong.borrow();
     let telemetry = rover.telemetry.borrow().clone();
     Json(Status {
         failsafe: *app.settings.current.lock().unwrap(),
-        archive: app.archive.status(),
+        archive: app.archive.status(&headers),
         connected: pong.is_some_and(|value| value.elapsed() < Duration::from_secs(3)),
         control: *rover.control.borrow(),
         control_available: rover.command.is_some(),
@@ -360,7 +364,7 @@ async fn exchange(rover: Arc<Rover>) {
     let Some(command) = &rover.command else {
         return std::future::pending().await;
     };
-    let mut ping = tokio::time::interval(Duration::from_secs(1));
+    let mut ping = tokio::time::interval(Duration::from_millis(500));
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut data = [0; 256];
     loop {
@@ -453,23 +457,54 @@ async fn main() -> Result<()> {
     if !drive_profile.is_valid(maximum) {
         bail!("OPENFPV_THROTTLE_CURVE must be 0.5–3.0");
     }
-    let credential = PathBuf::from(required("OPENFPV_PASSPHRASE_FILE")?);
-    let passphrase =
-        std::fs::read_to_string(credential).context("reading operator passphrase file")?;
-    let passphrase = passphrase.trim_end_matches(['\r', '\n']);
-    if !(16..=256).contains(&passphrase.len()) {
-        bail!("operator passphrase must be 16–256 bytes");
+    // The public address stays in the browser origin and UDP configuration.
+    // In split deployments a separate socket proxy owns the public HTTPS port.
+    let web_bind = env::var("OPENFPV_WEB_BIND")
+        .ok()
+        .map(|v| v.parse::<SocketAddrV4>())
+        .transpose()
+        .context("invalid OPENFPV_WEB_BIND")?
+        .unwrap_or(bind);
+    if web_bind != bind && !web_bind.ip().is_loopback() {
+        bail!("an alternate OPENFPV_WEB_BIND must use loopback");
     }
-    let ui = PathBuf::from(required("OPENFPV_UI")?);
-    if !ui.join("index.html").is_file() {
-        bail!("build the UI and configure OPENFPV_UI");
+    let headless = env::var("OPENFPV_HEADLESS").as_deref() == Ok("1");
+    let api_path = env::var_os("OPENFPV_CONTROL_SOCKET").map(PathBuf::from);
+    if headless && api_path.is_none() {
+        bail!("OPENFPV_HEADLESS requires OPENFPV_CONTROL_SOCKET");
     }
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
-        required("OPENFPV_TLS_CERT")?,
-        required("OPENFPV_TLS_KEY")?,
-    )
-    .await
-    .context("reading HTTPS certificate and key")?;
+    let api = if let Some(path) = api_path {
+        let gid = env::var("OPENFPV_CONTROL_GID")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()
+            .context("invalid OPENFPV_CONTROL_GID")?;
+        Some((rover_api::bind(&path, gid)?, path))
+    } else {
+        None
+    };
+    let web = if headless {
+        None
+    } else {
+        let credential = PathBuf::from(required("OPENFPV_PASSPHRASE_FILE")?);
+        let passphrase =
+            std::fs::read_to_string(credential).context("reading operator passphrase file")?;
+        let passphrase = passphrase.trim_end_matches(['\r', '\n']);
+        if !(16..=256).contains(&passphrase.len()) {
+            bail!("operator passphrase must be 16–256 bytes");
+        }
+        let ui = PathBuf::from(required("OPENFPV_UI")?);
+        if !ui.join("index.html").is_file() {
+            bail!("build the UI and configure OPENFPV_UI");
+        }
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
+            required("OPENFPV_TLS_CERT")?,
+            required("OPENFPV_TLS_KEY")?,
+        )
+        .await
+        .context("reading HTTPS certificate and key")?;
+        Some((passphrase.to_owned(), ui, tls))
+    };
 
     let local = |port| SocketAddrV4::new(*bind.ip(), port);
     let video = UdpSocket::bind(local(5000))
@@ -511,7 +546,9 @@ async fn main() -> Result<()> {
         bind.to_string()
     };
     let tickets = Arc::new(field::Tickets::default());
-    tickets.start()?;
+    if web.is_some() {
+        tickets.start(&settings.directory)?;
+    }
     let archive = Arc::new(archive::Archive::new(
         env::var_os("OPENFPV_RECORDINGS").map(PathBuf::from),
     ));
@@ -521,14 +558,26 @@ async fn main() -> Result<()> {
         tickets,
         rover: rover.clone(),
         operator: Arc::new(Semaphore::new(1)),
+        rover_api: rover_api::Coordination::default(),
+        gps_drive: rover_api::GpsDriveConfig::from_env()?,
         audio_key: watch::channel(None).0,
-        passphrase: Arc::from(passphrase),
+        passphrase: Arc::from(
+            web.as_ref()
+                .map_or("", |(passphrase, _, _)| passphrase.as_str()),
+        ),
         origin: Arc::from(format!("https://{authority}")),
         authority: Arc::from(authority),
         max_pwm: maximum,
         drive_profile,
         shutdown: signal,
     };
+    let api_task = api.map(|(listener, path)| {
+        let app = app.clone();
+        let cleanup = path.clone();
+        let task = tokio::spawn(async move { rover_api::listen(listener, app).await });
+        (task, cleanup)
+    });
+    let web_task = web.map(|(_, ui, tls)| tokio::spawn(async move {
     let router = Router::new()
         .route("/api/v1/recordings", get(archive::list))
         .route("/api/v1/recordings/unlock", axum::routing::post(archive::unlock))
@@ -554,12 +603,39 @@ async fn main() -> Result<()> {
         ))
         .with_state(app);
 
-    let listener = axum_server::bind_rustls(std::net::SocketAddr::V4(bind), tls)
-        .serve(router.into_make_service());
+    let result = axum_server::bind_rustls(std::net::SocketAddr::V4(web_bind), tls)
+        .serve(router.into_make_service()).await;
+    if let Err(err) = &result {
+        eprintln!("HTTPS listener stopped: {err}");
+    }
+    result
+    }));
+    let web_exit = async {
+        match web_task.as_ref() {
+            None => std::future::pending::<()>().await,
+            Some(_) if api_task.is_some() => std::future::pending::<()>().await,
+            Some(_) => loop {
+                if web_task.as_ref().unwrap().is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            },
+        }
+    };
+    let api_exit = async {
+        if let Some((task, _)) = &api_task {
+            while !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
     let frames = receive_frames(rover.clone(), video, peer);
     let telemetry = receive_telemetry(rover.clone(), telemetry, peer);
     let outcome = tokio::select! {
-        result = listener => result.context("HTTPS listener"),
+        _ = web_exit => Err(anyhow::anyhow!("HTTPS listener stopped")),
+        _ = api_exit => Err(anyhow::anyhow!("local control listener stopped")),
         result = frames => result.context("video UDP receiver"),
         result = telemetry => result.context("telemetry UDP receiver"),
         _ = exchange(rover.clone()) => Ok(()),
@@ -570,6 +646,13 @@ async fn main() -> Result<()> {
     for _ in 0..3 {
         rover.stop().await;
         tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    if let Some((task, path)) = api_task {
+        task.abort();
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(task) = web_task {
+        task.abort();
     }
     let _writer = archive.writer.lock().await;
     outcome
